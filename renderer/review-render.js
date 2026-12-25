@@ -820,7 +820,7 @@
               `<span class="st">${esc(r.strategy || '—')}</span>` +
               `<span class="bd">${esc(r.bondAbbr || r.bonds.slice(0, 3).join('/'))}</span>` +
               `<span class="ly">${r.topStack > 0 ? `${r.topStack}层` : '—'}</span>` +
-              `<span class="rs${r.cleared ? '' : ' loss'}">${r.cleared ? `R${r.maxRound}通` : `R${r.maxRound}止`}</span>` +
+              `<span class="rs${r.cleared ? '' : ' loss'}">${r.cleared ? `R${r.secretFailed ? Math.max(1, r.maxRound - 1) : r.maxRound}通` : `R${r.maxRound}止`}</span>` +
             `</div>`,
           ).join('')}</div></div>`;
       }
@@ -1699,7 +1699,10 @@
       `${b.name}${roman(b.tier)}${b.stack && b.stackCount != null ? `(${b.stackCount}层)` : ''}`,
     );
     if (review.strategy) lines.push(`- **策略**：${review.strategy.band || review.strategy.name}${review.strategy.band && review.strategy.name ? ` · ${review.strategy.name}` : ''}`);
-    lines.push(`- **对局**：${m.modeName}${m.mapCode ? ` · ${m.mapCode}` : ''} · ${m.cleared ? `R${m.maxRound} 通关` : `R${m.maxRound}`}`);
+    const roundLabel = m.cleared
+      ? (m.secretFailed ? `R${m.maxRound} 通关（隐秘未通过）` : `R${m.maxRound} 通关`)
+      : `R${m.maxRound}`;
+    lines.push(`- **对局**：${m.modeName}${m.mapCode ? ` · ${m.mapCode}` : ''} · ${roundLabel}`);
     if (bonds.length) lines.push(`- **盟约**：${bonds.join(' / ')}`);
     lines.push('');
 

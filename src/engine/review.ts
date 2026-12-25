@@ -235,6 +235,8 @@ export interface LocalHistoryMatchItem {
   bondAbbr: string;
   cleared: boolean;
   bossDefeatedTeam?: boolean;
+  /** 进入隐秘 Boss 关（如 R15）但队伍生命归零未击杀；整局仍算通关。 */
+  secretFailed?: boolean;
   maxRound: number;
   topBondId: string;
   topBondName: string;
@@ -335,6 +337,8 @@ export interface MatchReview {
     interrupted?: boolean;
     cleared: boolean;
     bossDefeatedTeam?: boolean;
+    /** 进入隐秘 Boss 关（如 R15）但队伍生命归零未击杀；整局仍算通关。 */
+    secretFailed?: boolean;
     finalHp: number | null;
     finalTerm: number | null;
     videoFile: string | null;
@@ -1340,10 +1344,16 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
 
   const finalHp = finalSnapshot.hp ?? finalRound?.summary.hpEnd ?? null;
   // 只认结算回合，避免把上一关击杀或残留的个人生命当作通关。
+  // 击杀常规 Boss（normalMax + 1，如 R14）即算通关；进入隐秘 Boss 关（协议 boss.hidden=true，如 R15）
+  // 前提即常规 Boss 已击败，隐秘关未击杀（队血归零或结算包报 defeated=false）仍算通关，仅单独标出 secretFailed。
   const boss = !record.header.interrupted && finalSnapshot.phase === 'result' &&
     finalSnapshot.boss?.round === lastRound ? finalSnapshot.boss : null;
-  const cleared = boss?.hp === 0;
-  const bossDefeatedTeam = boss?.teamHp === 0 && boss.hp != null && boss.hp > 0;
+  const isHiddenBoss = Boolean(boss?.hidden);
+  const bossTeamWiped = Boolean(boss?.teamHp === 0 && boss.hp != null && boss.hp > 0);
+  const lastBossDefeated = finalDamage.find((d) => d.round === lastRound)?.defeated ?? null;
+  const cleared = isHiddenBoss ? true : boss?.hp === 0;
+  const bossDefeatedTeam = !isHiddenBoss && bossTeamWiped;
+  const secretFailed = isHiddenBoss && boss?.hp !== 0 && (bossTeamWiped || lastBossDefeated === false);
 
   const profileBySeat = new Map<number, PlayerProfileView | null>();
   for (const st of [finalSnapshot, finalBoardState, ...rounds.map((r) => r.preBattleState)]) {
@@ -1379,6 +1389,7 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
       interrupted: record.header.interrupted,
       cleared,
       bossDefeatedTeam,
+      ...(secretFailed ? { secretFailed: true } : {}),
       finalHp,
       finalTerm: finalSnapshot.term ?? finalRound?.summary.term ?? null,
       videoFile: findCompanionVideo(record.file),
@@ -1732,6 +1743,7 @@ export function briefFromReview(rev: MatchReview): CachedMatchBrief['item'] {
     bondAbbr,
     cleared: rev.meta.cleared,
     bossDefeatedTeam: rev.meta.bossDefeatedTeam,
+    ...(rev.meta.secretFailed ? { secretFailed: true } : {}),
     maxRound: rev.meta.maxRound,
     topBondId: primaryBondId,
     topBondName,
@@ -1842,6 +1854,7 @@ export function summarizeLocalHistory(
       bondAbbr: it.bondAbbr,
       cleared: it.cleared,
       bossDefeatedTeam: it.bossDefeatedTeam,
+      ...(it.secretFailed ? { secretFailed: true } : {}),
       maxRound: it.maxRound,
       topBondId: it.topBondId,
       topBondName: it.topBondName,

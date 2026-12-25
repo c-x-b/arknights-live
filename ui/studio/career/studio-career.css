@@ -118,6 +118,7 @@
   .mb-result {flex:none;display:flex;align-items:baseline;gap:8px;white-space:nowrap;}
   .mb-result b {font-size:22px;line-height:1;color:var(--mark);}
   .mb-result span {font-family:var(--num-font);font-size:15px;font-weight:700;color:var(--text-2);}
+  .mb-secret-miss {align-self:center;font-style:normal;font-size:11px;font-weight:600;line-height:1.35;padding:2px 7px;color:var(--accent);background:rgba(255,204,0,.1);border:1px solid rgba(255,204,0,.35);border-radius:2px;}
   .mb-title {margin:0;min-width:0;font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .mb-meta {flex:0 100 auto;display:flex;gap:6px;min-width:0;overflow:hidden;}
   .mb-meta span {flex:none;padding:2px 7px;font-family:var(--num-font),var(--font-cn);font-size:11.5px;line-height:1.3;white-space:nowrap;color:var(--text-2);background:var(--surface-2);border:1px solid var(--line-strong);}

@@ -81,6 +81,8 @@ export interface Match {
   grabs?: Array<{ name: string; av: string; seen: number; grabbed: number }>;
   bossKilled?: boolean;
   secretKilled?: boolean;
+  /** 进入隐秘 Boss 关但未击杀（仍算通关）。 */
+  secretFailed?: boolean;
   /** 本机玩家档案，来自录像 */
   player?: LocalHistoryMatchItem['player'];
 }
@@ -142,6 +144,7 @@ export function localMatch(rec: RecordSummary, item?: LocalHistoryMatchItem): Ma
     ts: item?.ts,
     durationMs: item?.durationMs,
     result: localResult(item),
+    secretFailed: item?.secretFailed || undefined,
     bonds: [...(item?.bondDetails ?? [])].sort((a, b) => (b.stack ?? -1) - (a.stack ?? -1)),
     leaks: item?.soloLeaks ?? item?.coopLeaks ?? undefined,
     cover: item?.cover ?? undefined,
@@ -349,13 +352,16 @@ export function withOfficial(local: Match[], recent: SklandRecordItem[]): Match[
   const mode = (o: SklandRecordItem) =>
     o.modeCode === 'SINGLE' ? '单人' : o.modeCode === 'MULTI' ? '联机' : o.modeLabel;
   const matches = (m: Match, o: SklandRecordItem) => {
+    const roundMatch =
+      m.max === o.passRound ||
+      (Boolean(m.secretFailed) && !o.unknownResult && o.success && !o.secretKilled && m.max === o.passRound + 1);
     if (
       m.unavailable ||
       m.interrupted ||
       !m.ts ||
       !m.durationMs ||
       !m.max ||
-      m.max !== o.passRound ||
+      !roundMatch ||
       m.mode !== mode(o)
     )
       return false;
@@ -409,6 +415,7 @@ export function withOfficial(local: Match[], recent: SklandRecordItem[]): Match[
       spentGap: official.coinCost == null ? m.spentGap : undefined,
       bossKilled: official.bossKilled,
       secretKilled: official.secretKilled,
+      secretFailed: official.secretKilled || (!official.unknownResult && !official.success) ? undefined : m.secretFailed,
     };
   });
   return [...joined, ...extra].sort((a, b) => b.date.localeCompare(a.date));

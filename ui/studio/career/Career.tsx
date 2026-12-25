@@ -634,6 +634,11 @@ export function Career(props: Props) {
                               <span class={'match-result ' + m.result}>
                                 {m.interrupted ? '中断保存' : resultText[m.result]}
                               </span>
+                              {m.secretFailed && (
+                                <span class="match-secret-miss" title="常规 Boss 已击杀通关，隐秘 Boss 未通过">
+                                  隐秘未通过
+                                </span>
+                              )}
                               <span class="match-round num">R{m.max || '—'}</span>
                             </div>
                           </div>

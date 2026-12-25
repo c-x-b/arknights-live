@@ -24,6 +24,14 @@ assert(!matchesQuery(row, '不存在'));
 assert.equal(rate([row]).value, null);
 assert.equal(localMatch(rec, {finalHp: 0}).result, 'loss');
 assert.equal(localMatch(rec, {finalHp: 10, bossDefeatedTeam: true}).result, 'loss');
+{
+  const sf = localMatch(rec, {finalHp: 10, cleared: true, secretFailed: true, maxRound: 15});
+  assert.equal(sf.result, 'win');
+  assert.equal(sf.secretFailed, true);
+  const sfZeroHp = localMatch(rec, {finalHp: 0, cleared: true, secretFailed: true, maxRound: 15});
+  assert.equal(sfZeroHp.result, 'win');
+  assert.equal(sfZeroHp.secretFailed, true);
+}
 assert.equal(localMatch(rec).unavailable, true);
 
 const [round] = roundsOf({
@@ -140,6 +148,37 @@ const merged=withOfficial([paired],[result]);
 assert.equal(merged.length,1);
 assert.equal(merged[0].bonds[0].stack,968);
 assert.equal(merged[0].official.bonds[0].layer,999);
+// 进了 R15 但隐秘未通过：本地 max=15，森空岛 passRound=14 且 success=true，应正确合并并保留 secretFailed。
+{
+  const secretMissed = withOfficial(
+    [{ ...paired, result: 'win', secretFailed: true }],
+    [{ ...result, passRound: 14, success: true }],
+  );
+  assert.equal(secretMissed.length, 1);
+  assert.equal(secretMissed[0].result, 'win');
+  assert.equal(secretMissed[0].secretFailed, true);
+  assert.equal(secretMissed[0].official?.passRound, 14);
+  // 负例：非 secretFailed 的 R15 通关、R14 失败局、差 2 回合、以及官方已确认击杀隐秘/结果未知均不应走 passRound+1 合并。
+  assert.equal(withOfficial([paired], [{ ...result, passRound: 14, success: true }]).length, 2);
+  assert.equal(withOfficial([{ ...paired, result: 'win', secretFailed: true }], [{ ...result, passRound: 14, success: false }]).length, 2);
+  assert.equal(withOfficial([{ ...paired, result: 'win', secretFailed: true }], [{ ...result, passRound: 13, success: true }]).length, 2);
+  assert.equal(withOfficial([{ ...paired, result: 'win', secretFailed: true }], [{ ...result, passRound: 14, success: true, secretKilled: true }]).length, 2);
+  assert.equal(withOfficial([{ ...paired, result: 'win', secretFailed: true }], [{ ...result, passRound: 14, success: true, unknownResult: true }]).length, 2);
+  // 同回合合并时若官方确认击杀隐秘或判定失败，应清除矛盾的 secretFailed。
+  const officialKilled = withOfficial(
+    [{ ...paired, result: 'win', secretFailed: true }],
+    [{ ...result, passRound: 15, success: true, secretKilled: true }],
+  );
+  assert.equal(officialKilled.length, 1);
+  assert.equal(officialKilled[0].secretFailed, undefined);
+  const officialLost = withOfficial(
+    [{ ...paired, result: 'win', secretFailed: true }],
+    [{ ...result, passRound: 15, success: false }],
+  );
+  assert.equal(officialLost.length, 1);
+  assert.equal(officialLost[0].result, 'loss');
+  assert.equal(officialLost[0].secretFailed, undefined);
+}
 assert.equal(withOfficial([paired],[{...result,coinCost:450}]).length,2);
 assert.equal(withOfficial([paired],[{...result,startTs:0,endTs:0}]).length,2);
 assert.equal(withOfficial([paired,{...paired,id:'second'}],[result]).length,3);

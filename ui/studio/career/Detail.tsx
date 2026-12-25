@@ -522,6 +522,11 @@ export function MatchBar({ match: m, review, board, dev, synced, onReview, onBoa
       <div class="mb-result">
         <b>{m.interrupted ? '中断保存' : resultLabel[m.result]}</b>
         <span>R{m.max || review?.rounds.at(-1)?.round || 0}</span>
+        {m.secretFailed && (
+          <em class="mb-secret-miss" title="常规 Boss 已击杀通关，隐秘 Boss 未通过">
+            隐秘未通过
+          </em>
+        )}
       </div>
       <Strategy name={m.strategy} size={32} />
       <h1 class="mb-title" title={titleTip}>
@@ -592,9 +597,13 @@ export function Detail({ match: m, review, replay, error }: Props) {
   const bossStat = (n: 14 | 15, value?: number | null) => {
     const row = review && list.find((r) => r.number === n);
     const share = row ? roundDamage(review, row).share : null;
+    const shareText = value != null && share != null ? '占全队 ' + (share * 100).toFixed(1) + '%' : '';
+    const note = n === 15 && m.secretFailed
+      ? shareText ? `${shareText} · 未通过` : '隐秘未通过'
+      : shareText || undefined;
     return {
       ...stat('R' + n + ' Boss 伤害', value != null ? <Short v={value} /> : null, 'var(--accent)'),
-      note: value != null && share != null ? '占全队 ' + (share * 100).toFixed(1) + '%' : undefined,
+      note,
     };
   };
   const stats: Array<ReturnType<typeof stat> & { note?: string; hint?: string; title?: string }> = [
