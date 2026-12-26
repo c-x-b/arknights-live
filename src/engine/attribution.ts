@@ -1112,7 +1112,7 @@ export class CovenantAttributor {
   // =========================================================================
   // 辅助：查询干员实际所属盟约（含 变形同构体 + 另一装备 giveBondId）
   // =========================================================================
-  private getUnitBonds(unit: AttrUnitSnap): string[] {
+  getUnitBonds(unit: Pick<AttrUnitSnap, 'chess' | 'equipChesses'>): readonly string[] {
     const base = this.data.chessBonds.get(unit.chess) ?? [];
     const rules = this.rules;
     if (!rules || !unit.equipChesses.length) return base;

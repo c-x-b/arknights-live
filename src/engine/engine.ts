@@ -149,6 +149,8 @@ export interface UnitView extends UnitCore {
 }
 
 export interface BoardView extends UnitCore {
+  /** 本机灵巧成员的基础棋子键（含变形同构体赋予），用于同名替补消歧与精锐去重。 */
+  skillfulKey?: string;
   x: number;
   y: number;
 }
@@ -3171,6 +3173,13 @@ export class LiveEngine {
       });
     }
 
+    // 灵巧不是核心盟约，调和不额外赋予。以棋子和装备编号判定，避免按展示名误认。
+    for (const unit of this.state.board) {
+      const equipChesses = (charMap.get(unit.id)?.equips ?? []).map((id) => itemMap.get(id)?.chess ?? -1);
+      if (this.attributor.getUnitBonds({ chess: unit.c, equipChesses }).includes('skillfulShip')) {
+        unit.skillfulKey = baseChessKey(this.data, unit.c) || String(unit.c);
+      }
+    }
     this.state.board.sort((a, b) => (a.y - b.y) || (a.x - b.x));
     this.state.bench.sort((a, b) => a.slot - b.slot);
     this.state.beq.sort((a, b) => a.slot - b.slot);

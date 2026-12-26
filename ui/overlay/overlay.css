@@ -2227,3 +2227,15 @@ body,
   border-color: rgba(52, 211, 153, 0.85);
   color: #a7f3d0;
 }
+
+.ov-card.ov-aura {
+  margin-top: 4px;
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  color: var(--ak-emerald);
+  overflow-wrap: anywhere;
+}
+.ov-card.ov-aura.accent-rose { color: var(--ak-rose); }
+.ov-aura .ov-muted { font-size: 11px; font-weight: 500; }

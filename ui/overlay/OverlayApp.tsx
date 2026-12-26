@@ -30,6 +30,7 @@ import type {
   WidgetAnchor,
   WidgetId,
 } from '@shared/types';
+import { checkSkillfulAura, showSkillfulAura } from './skillful-aura';
 import { BoardProjectionLayer } from './widgets/BoardProjectionLayer';
 import { EnemyWidget, type HoveredEnemyTarget } from './widgets/EnemyWidget';
 import { SimPredictWidget } from './widgets/SimPredictWidget';
@@ -86,6 +87,7 @@ export function OverlayApp() {
   const [status, setStatus] = useState<OverlayRuntimeStatus>(DEFAULT_STATUS);
   const [routeData, setRouteData] = useState<unknown>(null);
   const [terrainCells, setTerrainCells] = useState<TerrainCellLike[] | null>(null);
+  const [hoveredAura, setHoveredAura] = useState(false);
   const [hoveredEnemy, setHoveredEnemy] = useState<HoveredEnemyTarget | null>(null);
   const [hoveredDmgSegId, setHoveredDmgSegId] = useState<string | null>(null);
   const [r14RecapMode, setR14RecapMode] = useState<'auto' | 'manual' | 'dismissed'>('auto');
@@ -279,6 +281,7 @@ export function OverlayApp() {
       hoveredDmgCardRef.current = Boolean(hit?.closest('.ov-boss-dmg-card'));
 
       if (!updateHoverTargets || statusCalibratingRef.current) return;
+      setHoveredAura(Boolean(hit?.closest('[data-skillful-hover]')));
       const segEl = hit?.closest('[data-dmg-seg]') as HTMLElement | null;
       const nextSegId = segEl?.dataset.dmgSeg || null;
       setHoveredDmgSegId((prev) => (prev === nextSegId ? prev : nextSegId));
@@ -343,6 +346,7 @@ export function OverlayApp() {
       handlePoint(ev.clientX, ev.clientY, isPreviewRef.current);
     };
     const onDomLeave = () => {
+      setHoveredAura(false);
       syncDirectHover(false);
       syncTopHover(false);
       hoveredDmgCardRef.current = false;
@@ -361,6 +365,7 @@ export function OverlayApp() {
       unsubs.push(
         api.onCursor((pos) => {
           if (!pos.inside) {
+            setHoveredAura(false);
             syncDirectHover(false);
             syncTopHover(false);
             hoveredDmgCardRef.current = false;
@@ -698,6 +703,16 @@ export function OverlayApp() {
         }
       : null;
 
+  const showAura = showSkillfulAura(phase, status, layout, showR14RecapInPrep);
+  const aura = showAura ? checkSkillfulAura(state) : null;
+  useEffect(() => setHoveredAura(false), [showAura, phase, state?.round, state?.viewingSeat, !!aura]);
+  const auraHint = aura && (
+    <div class={`ov-card ov-aura ${aura.missed.length ? 'accent-rose' : 'accent-emerald'}`} data-skillful-hover="1">
+      <span class="ov-muted">灵巧 {aura.stacks ?? '?'} 层 · {aura.stacks == null ? '仅确定项' : aura.wide ? '周围 8 格' : '周围 4 格'} · 悬停看范围</span>
+      <div>{aura.missed.length ? `漏吃灵巧 · ${aura.missed.map(u => u.name).join('、')}` : aura.stacks == null ? '暂无确定漏吃' : '灵巧已全覆盖'}</div>
+    </div>
+  );
+
   const wrapClass = (id: WidgetId, visibleOverride?: boolean, extraClass?: string) => {
     const spec = layout[id];
     const isVisible =
@@ -797,6 +812,7 @@ export function OverlayApp() {
           quad={activeBoardQuad}
           shifted={boardShifted}
           routes={solvedRoutes}
+          aura={hoveredAura ? aura : null}
           formation={null}
           calibrating={status.calibrating}
           onQuadChange={handleQuadChange}
@@ -815,16 +831,19 @@ export function OverlayApp() {
               'sim',
               layout.sim.anchor,
               layout.sim.scale,
-              <SimPredictWidget
-                state={state}
-                sim={sim}
-                assetsBase={assetsBase}
-                unlocked={status.unlocked}
-                onRerun={() => {
-                  void api?.simRun({ force: true });
-                }}
-                onOpenDetail={() => setActiveModal('sim')}
-              />,
+              <>
+                <SimPredictWidget
+                  state={state}
+                  sim={sim}
+                  assetsBase={assetsBase}
+                  unlocked={status.unlocked}
+                  onRerun={() => {
+                    void api?.simRun({ force: true });
+                  }}
+                  onOpenDetail={() => setActiveModal('sim')}
+                />
+                {phase === 'prep' && auraHint}
+              </>,
             )}
           </div>
 
@@ -881,11 +900,14 @@ export function OverlayApp() {
               'boss_predict',
               layout.boss_predict.anchor,
               layout.boss_predict.scale,
-              <BossPredictWidget
-                state={state}
-                hasR14Recap={phase === 'boss_prep' && state.round === 15 && hasR14Damage}
-                onOpenR14Recap={() => setR14RecapMode('manual')}
-              />,
+              <>
+                <BossPredictWidget
+                  state={state}
+                  hasR14Recap={phase === 'boss_prep' && state.round === 15 && hasR14Damage}
+                  onOpenR14Recap={() => setR14RecapMode('manual')}
+                />
+                {phase === 'boss_prep' && auraHint}
+              </>,
             )}
           </div>
 
