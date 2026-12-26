@@ -3,6 +3,7 @@ import type { LiveStatus, OverlayPreferences, OverlayRuntimeStatus, RailBridgeAp
 import { DEFAULT_OVERLAY_PREFERENCES, resolveCompanionStatus } from '@shared/phase-layout';
 import { AssistBalanceWidget, RoundStacksWidget } from '@shared/LiveRailWidgets';
 import { InlineBanChipsWidget, hasPagerShop3Access } from '@shared/BanPoolWidgets';
+import { mountPluginThemeSync } from '@shared/theme-runtime';
 
 declare global {
   interface Window {
@@ -12,6 +13,7 @@ declare global {
 
 export function RailApp() {
   const api = window.railApi;
+  useEffect(() => mountPluginThemeSync(api), [api]);
   const assetsBase = api?.assetsBase || '../../../assets';
   const [state, setState] = useState<ViewState | null>(null);
   const [listening, setListening] = useState(false);

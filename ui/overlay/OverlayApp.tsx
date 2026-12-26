@@ -15,6 +15,7 @@ import {
   type ScaleOrigin,
 } from '@shared/phase-layout';
 import { resolveBackquoteTarget } from '@shared/enemy-expand';
+import { mountPluginThemeSync } from '@shared/theme-runtime';
 import { isShiftedBoardState, resolveActiveBoardQuad } from '@shared/board-projection';
 import { solveRoutesForEnemy, type TerrainCellLike } from '@shared/routes-solver';
 import type {
@@ -76,6 +77,7 @@ function resolvePostMatchBossRound(state: ViewState): number {
 
 export function OverlayApp() {
   const api = window.overlayApi;
+  useEffect(() => mountPluginThemeSync(api), [api]);
   const [state, setState] = useState<ViewState | null>(null);
   const [listening, setListening] = useState(false);
   const [livePhase, setLivePhase] = useState<LiveStatus['phase'] | null>(null);

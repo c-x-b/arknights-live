@@ -239,6 +239,25 @@ export interface StudioBridgeApi {
   updaterApply?: () => Promise<import('../../src/main/updater').ApplyUpdateResult>;
   updaterOpenUrl?: (url: string) => Promise<boolean>;
   onUpdaterState?: (cb: (state: import('../../src/main/updater').UpdateState) => void) => () => void;
+  pluginsState?: () => Promise<import('../../src/main/plugins/types').PluginRuntimeSnapshot>;
+  getPluginTheme?: () => Promise<import('../../src/main/plugins/types').ActiveThemePayload | null>;
+  pluginsReload?: () => Promise<import('../../src/main/plugins/types').PluginRuntimeSnapshot>;
+  pluginsSetTheme?: (pluginId: string | null) => Promise<import('../../src/main/plugins/types').PluginActionResult>;
+  pluginsSetVoice?: (pluginId: string | null) => Promise<import('../../src/main/plugins/types').PluginActionResult>;
+  pluginsSetAudio?: (
+    patch: Partial<import('../../src/main/plugins/types').PluginAudioSettings>,
+    opts?: { deferSave?: boolean },
+  ) => Promise<import('../../src/main/plugins/types').PluginRuntimeSnapshot>;
+  pluginsOpenDir?: () => Promise<string>;
+  pluginsImportFolder?: () => Promise<import('../../src/main/plugins/types').PluginImportResult>;
+  pluginsImportZip?: () => Promise<import('../../src/main/plugins/types').PluginImportResult>;
+  onPluginsState?: (
+    cb: (snap: import('../../src/main/plugins/types').PluginRuntimeSnapshot) => void,
+  ) => () => void;
+  onPluginTheme?: (
+    cb: (theme: import('../../src/main/plugins/types').ActiveThemePayload | null) => void,
+  ) => () => void;
+  onPluginEvent?: (cb: (ev: import('../../src/main/plugins/types').AppEvent) => void) => () => void;
   onLiveStatus: (cb: (payload: LiveSummary) => void) => () => void;
   onLiveSaved: (cb: (payload: { file?: string; name?: string; continuing?: boolean }) => void) => () => void;
   ready: () => Promise<void>;

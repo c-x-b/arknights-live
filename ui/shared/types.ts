@@ -169,6 +169,8 @@ export interface OverlayBridgeApi {
   onWavePlanToggle?: (cb: () => void) => () => void;
   onDrawerToggle?: (cb: () => void) => () => void;
   onEscape?: (cb: () => void) => () => void;
+  getPluginTheme?: () => Promise<import('../../src/main/plugins/types').ActiveThemePayload | null>;
+  onPluginTheme?: (cb: (theme: import('../../src/main/plugins/types').ActiveThemePayload | null) => void) => () => void;
 }
 
 export interface RailBridgeApi {
@@ -184,4 +186,6 @@ export interface RailBridgeApi {
   onSimState: (cb: (sim: SimViewState) => void) => () => void;
   onStatus: (cb: (status: OverlayRuntimeStatus) => void) => () => void;
   onPreferences: (cb: (prefs: OverlayPreferences) => void) => () => void;
+  getPluginTheme?: () => Promise<import('../../src/main/plugins/types').ActiveThemePayload | null>;
+  onPluginTheme?: (cb: (theme: import('../../src/main/plugins/types').ActiveThemePayload | null) => void) => () => void;
 }

@@ -7,6 +7,7 @@ import type { UpdateState } from '../../../src/main/updater';
 import type { VideoPreferences, VideoPresetId } from '../../../src/live/video-prefs';
 import type { AppInfo, CaptureBackend, LiveWindowsResult, NicItem } from '../types';
 import { resolveUpdateNotesMarkdown } from '../components/UpdateNotesModal';
+import { PluginManagerSection } from '../settings/PluginManagerSection';
 
 import type { StudioPrefs } from '../../../src/main/studio-prefs';
 export interface CompanionProps {
@@ -628,6 +629,7 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
           <Toggle label="一局结束后自动弹出复盘" checked={prefs.autoOpen} change={(autoOpen) => update({ autoOpen })} />
         </Row>
       </section>
+      <PluginManagerSection />
       <section class="card settings-card" data-settings="data">
         <div class="settings-card-head">
           <h2>数据与关于</h2>

@@ -118,6 +118,7 @@ export class OverlayController {
 
   private lastFramePayload: unknown = null;
   private lastSimPayload: unknown = null;
+  private lastThemePayload: unknown = null;
   private lastStatusSig = '';
   private lastCursorSig = '';
   private lastFgActive = false;
@@ -575,6 +576,9 @@ export class OverlayController {
     if (this.lastSimPayload && this.overlayWin && !this.overlayWin.isDestroyed()) {
       this.overlayWin.webContents.send('overlay:sim', this.lastSimPayload);
     }
+    if (this.overlayWin && !this.overlayWin.isDestroyed()) {
+      this.overlayWin.webContents.send('overlay:plugin-theme', this.lastThemePayload);
+    }
   }
 
   railRendererReady(): void {
@@ -586,6 +590,9 @@ export class OverlayController {
     }
     if (this.lastSimPayload && this.railWin && !this.railWin.isDestroyed()) {
       this.railWin.webContents.send('rail:sim', this.lastSimPayload);
+    }
+    if (this.railWin && !this.railWin.isDestroyed()) {
+      this.railWin.webContents.send('rail:plugin-theme', this.lastThemePayload);
     }
   }
 
@@ -606,6 +613,16 @@ export class OverlayController {
     }
     if (this.railReady && this.railWin && !this.railWin.isDestroyed()) {
       this.railWin.webContents.send('rail:sim', simState);
+    }
+  }
+
+  updatePluginTheme(theme: unknown): void {
+    this.lastThemePayload = theme ?? null;
+    if (this.overlayReady && this.overlayWin && !this.overlayWin.isDestroyed()) {
+      this.overlayWin.webContents.send('overlay:plugin-theme', this.lastThemePayload);
+    }
+    if (this.railReady && this.railWin && !this.railWin.isDestroyed()) {
+      this.railWin.webContents.send('rail:plugin-theme', this.lastThemePayload);
     }
   }
 

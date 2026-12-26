@@ -29,6 +29,7 @@ import {
 import { Career } from './career/Career';
 import type { CompanionProps } from './career/Companion';
 import { ReplayView } from './components/ReplayView';
+import { useStudioPluginRuntime } from './settings/useStudioPluginRuntime';
 
 declare global {
   interface Window {
@@ -68,6 +69,7 @@ function readCaptureNic(): string {
 
 export function StudioApp() {
   const api = window.api;
+  useStudioPluginRuntime(api);
   const [saved, setSaved] = useState<{ name: string; continuing: boolean }>();
   const [prefs, setPrefs] = useState(api!.studioPrefs);
   const [prefError, setPrefError] = useState('');

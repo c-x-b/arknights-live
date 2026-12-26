@@ -1,6 +1,6 @@
 /* Electron 主进程。监听会话、Studio 视图源和窗口大小互相独立。 */
 
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, shell, screen, dialog, powerMonitor, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, protocol, shell, screen, dialog, powerMonitor, Tray } from 'electron';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -54,8 +54,20 @@ import {
   UpdaterService,
   isAllowedUpdateUrl,
 } from './updater';
+import {
+  AppEventTracker,
+  PluginManager,
+  installPluginProtocolHandler,
+  registerPluginIpc,
+  registerPluginProtocolScheme,
+  type AppEvent,
+} from './plugins';
+
+registerPluginProtocolScheme(protocol);
 
 const careerIndex = new CareerIndex();
+let pluginManager: PluginManager | null = null;
+const appEventTracker = new AppEventTracker();
 let updaterService: UpdaterService | null = null;
 let autoUpdateTimer: NodeJS.Timeout | null = null;
 let applyingUpdate = false;
@@ -414,6 +426,11 @@ function sendStudio(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+function emitPluginEvents(events: AppEvent[]): void {
+  if (!events.length) return;
+  for (const ev of events) sendStudio('plugins:event', ev);
+}
+
 function sendFrame(source: StudioSource, frame: object): void {
   if (source !== studioSource) return;
   sendStudio('frame', {
@@ -427,6 +444,9 @@ function routeSim(source: StudioSource, state: SimViewState): void {
   if (source === studioSource) sendStudio('sim:state', state);
   const overlaySource = live ? 'live' : studioSource;
   if (source === overlaySource) overlayController?.updateSim(state);
+  if (source === 'live' && live && pluginManager?.hasActiveVoicePack()) {
+    emitPluginEvents(appEventTracker.onSimState(state));
+  }
 }
 
 function broadcastReplay(force = false, preserveView = false, full = false): void {
@@ -443,6 +463,7 @@ function broadcastReplay(force = false, preserveView = false, full = false): voi
 function resetLiveEngine(): void {
   liveStream = new FrameStream(new LiveEngine(chess, 4, false), liveSimService);
   liveSimService.reset();
+  appEventTracker.reset();
 }
 
 let lastLiveSummary = '';
@@ -460,7 +481,12 @@ function broadcastLive(force = false, full = false): void {
   if (live || studioSource === 'live') {
     overlayController?.updateFrame({ state, listening: live !== null, live: liveStatus });
   }
-  if (live) liveSimService.onEngineUpdate(engine, state, { listening: true, playing: false });
+  if (live) {
+    liveSimService.onEngineUpdate(engine, state, { listening: true, playing: false });
+    if (pluginManager?.hasActiveVoicePack()) {
+      emitPluginEvents(appEventTracker.onViewState(state));
+    }
+  }
   if (studioSource !== 'live') {
     sendLiveStatus(force);
     return;
@@ -1043,6 +1069,43 @@ app.whenReady().then(() => {
       event.returnValue = pathToFileURL(appPaths.assetsDir).href.replace(/\/+$/, '');
     });
   }
+  let lastPushedThemeKey = '';
+  let lastVoiceKey = '';
+  pluginManager = new PluginManager({
+    pluginsDir: appPaths.pluginsDir,
+    currentAppVersion: readPackageVersion(),
+    onLog: appLogger.scoped('plugins'),
+    onChange: (snap) => {
+      sendStudio('plugins:state', snap);
+      const nextThemeKey = snap.activeTheme ? `${snap.activeTheme.pluginId}@${snap.activeTheme.revision}` : '';
+      if (nextThemeKey !== lastPushedThemeKey) {
+        lastPushedThemeKey = nextThemeKey;
+        sendStudio('plugins:theme', snap.activeTheme);
+        overlayController?.updatePluginTheme?.(snap.activeTheme);
+      }
+    },
+  });
+  const initialTheme = pluginManager.getActiveTheme();
+  lastPushedThemeKey = initialTheme ? `${initialTheme.pluginId}@${initialTheme.revision}` : '';
+  const initialVoice = pluginManager.getActiveVoice();
+  lastVoiceKey = initialVoice ? `${initialVoice.pluginId}@${initialVoice.revision}` : '';
+  overlayController?.updatePluginTheme?.(initialTheme);
+  installPluginProtocolHandler(protocol, pluginManager);
+  registerPluginIpc({
+    ipcMain,
+    manager: pluginManager,
+    shell,
+    dialog,
+    getParentWindow: () => (win && !win.isDestroyed() ? win : null),
+    onVoicePackChanged: (activeVoiceId) => {
+      const active = pluginManager?.getActiveVoice() ?? null;
+      const nextVoiceKey = active ? `${active.pluginId}@${active.revision}` : '';
+      if (nextVoiceKey === lastVoiceKey) return;
+      lastVoiceKey = nextVoiceKey;
+      if (activeVoiceId && live) appEventTracker.prime(liveStream.engine.snapshot(), liveSimService.current);
+      else appEventTracker.reset();
+    },
+  });
   ensureTray(appIcon);
   createWindow();
 
@@ -1804,6 +1867,10 @@ app.whenReady().then(() => {
   ipcMain.handle('ui:ready', () => {
     uiReady = true;
     refreshStudio();
+    if (pluginManager) {
+      sendStudio('plugins:state', pluginManager.getSnapshot());
+      sendStudio('plugins:theme', pluginManager.getActiveTheme());
+    }
   });
 
   const rawUpdateUrls = process.env.AK_UPDATE_LATEST_URL?.trim() || process.env.AK_UPDATE_URL?.trim();
@@ -1917,6 +1984,7 @@ app.on('will-quit', () => {
     autoUpdateTimer = null;
   }
   updaterService?.cancelDownload();
+  pluginManager?.flushRegistrySave();
   careerIndex.stop();
   clearHotkeyRetry();
   if (tray && !tray.isDestroyed()) tray.destroy();
