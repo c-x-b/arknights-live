@@ -312,6 +312,16 @@ try {
     assert.ok(fs.existsSync(linked) && fs.existsSync(pcap));
   }
   assert.equal(item(liveMarks, '移至回收站').enabled, false);
+  assert.deepEqual(invoke('records:favorites'), []);
+  assert.throws(() => invoke('records:favorite:set', liveMarks, true));
+  assert.throws(() => invoke('records:favorite:set', b, 'false'));
+  item(b, '完全删除').click();
+  assert.equal(invoke('records:favorite:set', b, true), true);
+  await sleep(0);
+  assert.ok(fs.existsSync(b), '确认框弹出后收藏也应受保护');
+  assert.deepEqual(invoke('records:favorites'), [b]);
+  for (const label of ['完全删除', '移至回收站']) assert.equal(item(b, label).enabled, false);
+  assert.equal(invoke('records:favorite:set', b, false), false);
   item(b, '完全删除').click();
   await sleep(0);
   assert.ok(!fs.existsSync(b));

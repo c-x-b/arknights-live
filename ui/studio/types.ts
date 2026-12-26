@@ -161,6 +161,8 @@ export interface StudioBridgeApi {
   terrainMap: (levelId: string, stage: string) => Promise<unknown>;
   routeData: () => Promise<unknown>;
   listRecords: () => Promise<RecordSummary[]>;
+  listFavorites: () => Promise<string[]>;
+  setFavorite: (file: string, favorite: boolean) => Promise<boolean>;
   openRecord: (file: string) => Promise<RecordInfo | null>;
   reveal: (file: string) => Promise<void>;
   recordContextMenu: (file: string) => Promise<void>;

@@ -46,6 +46,7 @@ import { inspectAssetsHealth, resolveAppPaths, type AppPaths } from './paths';
 import { HEARTBEAT_MS, Responsiveness } from './responsiveness';
 import { createAppLogger, type AppLogger } from './logger';
 import { resolveBuildFeatures, type BuildFeatures } from './features';
+import { registerRecordFavorites } from './record-favorites';
 import { collectRecordCleanupPlan, executeRecordFullDelete, formatBytes, isStrictlyInside } from './record-cleanup';
 
 import { CareerIndex, listCareerRecords, ReviewReader } from './career-index';
@@ -1097,6 +1098,7 @@ app.whenReady().then(() => {
   } catch (err) {
     appLogger.error('career', 'career.db unavailable', { message: String(err) });
   }
+  const favorites = registerRecordFavorites(ipcMain, appPaths.recordsDir, careerStore);
   ipcMain.handle('records:list', () => listCareerRecords(appPaths.recordsDir));
   ipcMain.handle('career:index', (_e, reset?: boolean) =>
     careerIndex.scan(appPaths.recordsDir, appPaths.appRoot, app.getPath('userData'),
@@ -1270,8 +1272,7 @@ app.whenReady().then(() => {
       return dirs.some(dir => dir && (!path.relative(dir, target) ||
         isStrictlyInside(target, dir) || isStrictlyInside(dir, target)));
     };
-    const canDelete = () => !path.relative(appPaths.recordsDir, path.dirname(file))
-      && file.toLowerCase().endsWith('.jsonl') && fs.existsSync(file) && !protectedPath(file);
+    const canDelete = () => !protectedPath(file) && favorites.canDelete(file);
     const handleDeletedRecord = () => {
       if (replay.loaded && !path.relative(replay.loaded.file, file)) {
         replay.clear();
@@ -1334,8 +1335,8 @@ app.whenReady().then(() => {
             .then(async ({ response }) => {
               if (response !== 0) return;
               try {
-                if (!canDelete()) throw new Error('记录不存在或正在监听中使用');
-                await shell.trashItem(file);
+                if (!canDelete()) throw new Error('已收藏、记录不存在或正在监听中使用');
+                await favorites.trash(file, target => shell.trashItem(target));
                 handleDeletedRecord();
               } catch (err) {
                 showDeleteError(err);
@@ -1348,7 +1349,13 @@ app.whenReady().then(() => {
         enabled: canDelete(),
         click: () => {
           if (!win || win.isDestroyed() || !canDelete()) return;
-          const plan = collectRecordCleanupPlan(file, appPaths.recordsDir);
+          let plan;
+          try {
+            plan = collectRecordCleanupPlan(file, appPaths.recordsDir, favorites.names());
+          } catch (err) {
+            showDeleteError(err);
+            return;
+          }
           const conflicts = () => plan.targets.some(target => protectedPath(target.path));
           if (conflicts()) {
             showDeleteError(new Error('该记录关联正在写入的抓包目录，请在停止监听后完全删除，或仅将记录移至回收站。'));
@@ -1380,8 +1387,9 @@ app.whenReady().then(() => {
               if (response !== 0) return;
               try {
                 // 确认对话框打开期间可能已开始另一局。
-                if (!canDelete() || conflicts()) throw new Error('记录不存在或关联目录正在监听中使用');
-                executeRecordFullDelete(plan);
+                if (!canDelete() || conflicts()) throw new Error('已收藏、记录不存在或关联目录正在监听中使用');
+                const result = executeRecordFullDelete(plan, favorites.names());
+                if (!result.deletedCount || fs.existsSync(file)) throw new Error('记录受保护，清理已取消');
                 handleDeletedRecord();
               } catch (err) {
                 showDeleteError(err);

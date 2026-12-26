@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { MatchReview } from '@engine/review';
 import type { TerrainBundle } from '../types';
+import { FavoriteButton, type Favorites } from './Favorites';
 import { MatchConfig, Squad } from './Squad';
 import { Group, LineupBoard, LineupUnit, RoundBonds, RoundNumbers, RoundEvents, Shop, SpareItems } from './RoundInfo';
 import { BoardView } from '../components/BoardView';
@@ -477,6 +478,7 @@ function Events({ r }: { r: Round }) {
   return body ? <Group title="事件与奖励">{body}</Group> : null;
 }
 interface BarProps {
+  favorites: Favorites;
   /** 没有对局时是实时画面。 */
   match?: Match;
   review?: MatchReview;
@@ -489,7 +491,7 @@ interface BarProps {
   guide: () => void;
 }
 /** 单局页的顶栏，复盘分析与棋盘回放共用。 */
-export function MatchBar({ match: m, review, board, dev, synced, onReview, onBoard, guide }: BarProps) {
+export function MatchBar({ match: m, review, board, dev, favorites, synced, onReview, onBoard, guide }: BarProps) {
   if (!m)
     return (
       <header class="match-bar">
@@ -553,6 +555,7 @@ export function MatchBar({ match: m, review, board, dev, synced, onReview, onBoa
                 制作攻略
               </button>
             )}
+            <FavoriteButton match={m} favorites={favorites} />
             <nav class="view-tabs">
               <button type="button" aria-pressed={!board} class={board ? '' : 'active'} onClick={onReview}>
                 复盘分析

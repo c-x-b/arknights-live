@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('api', {
   studioSetMode: (mode: 'career' | 'replay') => ipcRenderer.invoke('studio:mode:set', mode),
   terrainMap: (levelId: string, stage: string) => ipcRenderer.invoke('maps:get', levelId, stage),
   routeData: () => ipcRenderer.invoke('maps:routes'),
+  listFavorites: () => ipcRenderer.invoke('records:favorites'),
+  setFavorite: (file: string, favorite: boolean) => ipcRenderer.invoke('records:favorite:set', file, favorite),
   listRecords: () => ipcRenderer.invoke('records:list'),
   openRecord: (file: string) => ipcRenderer.invoke('record:open', file),
   reveal: (file: string) => ipcRenderer.invoke('records:reveal', file),
