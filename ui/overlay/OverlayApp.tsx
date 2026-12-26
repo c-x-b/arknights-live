@@ -115,6 +115,7 @@ export function OverlayApp() {
     twoCols: false,
   });
 
+  const tacticalHover = useRef<{ x: number; y: number } | null>(null);
   const hoverInteractiveRef = useRef(false);
   const topHoverRef = useRef(false);
   const topPinnedRef = useRef(false);
@@ -275,6 +276,7 @@ export function OverlayApp() {
 
     const handlePoint = (px: number, py: number, updateHoverTargets: boolean) => {
       const hit = document.elementFromPoint(px, py);
+      tacticalHover.current = hit?.closest('.ov-boss-predict, [data-skillful-hover]') ? { x: px, y: py } : null;
       const isInteractive = Boolean(hit?.closest('[data-direct-click="1"], [data-interactive-surface="1"]'));
       syncDirectHover(isInteractive);
       syncTopHover(Boolean(hit?.closest('[data-top-drawer-zone="1"]')));
@@ -346,6 +348,7 @@ export function OverlayApp() {
       handlePoint(ev.clientX, ev.clientY, isPreviewRef.current);
     };
     const onDomLeave = () => {
+      tacticalHover.current = null;
       setHoveredAura(false);
       syncDirectHover(false);
       syncTopHover(false);
@@ -365,6 +368,7 @@ export function OverlayApp() {
       unsubs.push(
         api.onCursor((pos) => {
           if (!pos.inside) {
+            tacticalHover.current = null;
             setHoveredAura(false);
             syncDirectHover(false);
             syncTopHover(false);
@@ -706,6 +710,14 @@ export function OverlayApp() {
   const showAura = showSkillfulAura(phase, status, layout, showR14RecapInPrep);
   const aura = showAura ? checkSkillfulAura(state) : null;
   useEffect(() => setHoveredAura(false), [showAura, phase, state?.round, state?.viewingSeat, !!aura]);
+  // 推演首遍回传时按钮和灵巧行可能在静止光标下移动；重新命中，及时恢复穿透。
+  useEffect(() => {
+    const point = tacticalHover.current;
+    if (!point) return;
+    const hit = document.elementFromPoint(point.x, point.y);
+    setHoveredAura(Boolean(aura && hit?.closest('[data-skillful-hover]')));
+    syncDirectHoverRef.current(Boolean(hit?.closest('[data-direct-click="1"], [data-interactive-surface="1"]')));
+  }, [sim, showAura, showR14RecapInPrep, phase, !!aura]);
   const auraHint = aura && (
     <div class={`ov-card ov-aura ${aura.missed.length ? 'accent-rose' : 'accent-emerald'}`} data-skillful-hover="1">
       <span class="ov-muted">灵巧 {aura.stacks ?? '?'} 层 · {aura.stacks == null ? '仅确定项' : aura.wide ? '周围 8 格' : '周围 4 格'} · 悬停看范围</span>

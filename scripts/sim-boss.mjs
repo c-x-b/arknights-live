@@ -441,7 +441,7 @@ export function bossOvertimeLoss(gd, gameSec, afterReal) {
 
 /** 每帧同步推进两个半场。每段计算主动让出事件循环，取消后不再构建下一枚种子。 */
 export async function runBossPrediction(snapshot, ctx, mods, builder, {
-  cancelled = () => false, onResult = () => {}, attachProbe,
+  cancelled = () => false, onResult = () => {}, onProgress, attachProbe,
 } = {}) {
   const start = performance.now();
   activateVersion(ctx, mods);
@@ -488,7 +488,7 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
       battle.on('lpLoss', ({ amount }) => { if (amount > 0) lpLoss += amount; });
       return battle;
     });
-    let gameSec = 0, ticks = 0;
+    let gameSec = 0, ticks = 0, nextProgress = start + 100;
     while (pool.hp > 0 && gameSec < maxTime && battles.some(b => !b.finished)) {
       for (const b of battles) {
         if (!b.finished) b.step();
@@ -498,6 +498,15 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
       if (++ticks % 24 === 0) {
         await yieldToHost();
         if (cancelled()) return null;
+        // 长局首遍先回传已经算完的时间段，禁止按前几秒 DPS 外推整场。
+        if (seeds === 1 && onProgress && performance.now() >= nextProgress) {
+          nextProgress = performance.now() + 250;
+          onProgress({
+            seconds: Math.floor(gameSec / GAME_SPEED),
+            damage: Math.round(pool.byPlayer.get(pid) ?? 0),
+            remaining: Math.round(100 * pool.hp / poolHp),
+          });
+        }
         activateVersion(ctx, mods);
       }
     }

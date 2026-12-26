@@ -2271,3 +2271,26 @@ body,
 .ov-bp-meter { background: rgba(148, 163, 184, 0.25); }
 .ov-bp-meter span { display: block; height: 4px; background: var(--ak-cyan); }
 .ov-bp-deaths { color: #fda4af; font-weight: 700; }
+
+.ov-limit {
+  --limit-color: var(--ak-amber-soft);
+  border-left: 3px solid var(--limit-color);
+  padding: 3px 7px;
+  background: rgba(245, 158, 11, 0.14);
+  line-height: 16px;
+}
+.ov-limit.is-capped {
+  --limit-color: #fda4af;
+  background: rgba(244, 63, 94, 0.16);
+}
+.ov-limit > .ov-row { color: var(--limit-color); height: 19px; }
+.ov-limit-body {
+  max-height: 48px;
+  overflow-y: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.ov-limit-entry strong { color: var(--ak-amber-soft); }
+.ov-limit-entry.is-capped strong { color: #fda4af; }
+.ov-limit-entry + .ov-limit-entry { box-shadow: inset 0 1px rgba(148, 163, 184, 0.25); }

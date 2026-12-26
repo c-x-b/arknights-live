@@ -122,8 +122,25 @@ export interface SimResult {
 
 export type SimStatus = 'idle' | 'unavailable' | 'disabled' | 'unsupported' | 'running' | 'ready' | 'error';
 
+export interface BossLimitRow {
+  cause: 'self' | 'assisted' | 'unknown' | 'near';
+  uid: number;
+  name: string;
+  skill: string;
+  peak: number;
+  count: number;
+  loss: number;
+  base: number | null;
+  sources: string[];
+  approximate: boolean;
+  snapshot: Record<string, unknown>;
+}
+
 /** Boss 预测沿用调度和代际隔离，独立于漏怪统计、追加采样和校准账本。 */
 export interface BossPrediction {
+  limits?: BossLimitRow[];
+  probeUnavailable?: boolean;
+  probeErrors?: number;
   poolHp: number;
   meanDamage: number;
   minDamage: number;
@@ -141,6 +158,8 @@ export interface BossPrediction {
 export interface SimViewState {
   boss?: BossPrediction;
   bossSelectedSeat?: number;
+  bossProgress?: { seconds: number; damage: number; remaining: number };
+  limits?: BossLimitRow[];
   available: boolean;
   enabled: boolean;
   seeds: number;
@@ -561,6 +580,8 @@ interface SimJob {
   snapshot: SimSnapshot;
   seeds: number;
   seedOffset: number;
+  progress?: (progress: SimViewState['bossProgress']) => void;
+  limits?: (rows: BossLimitRow[]) => void;
   boss?: (prediction: BossPrediction, partial: boolean) => void;
   result: (result: SimResult, raw?: SimBatchRaw) => void;
   error: (error: string) => void;
@@ -665,6 +686,14 @@ export class SimWorkerHostClient {
       }
       if (msg?.type === 'error' && msg.id == null) return fail(String(msg.error || '推演引擎加载失败'));
       if (!this.active || msg?.id !== this.active.wireId) return;
+      if (msg.type === 'bossProgress') {
+        this.active.job.progress?.(msg.progress);
+        return;
+      }
+      if (msg.type === 'limits') {
+        this.active.job.limits?.(msg.limits);
+        return;
+      }
       if (msg.type === 'boss') {
         const { job } = this.active;
         if (!msg.partial) {
@@ -1114,7 +1143,7 @@ export class SimService {
     if (cached) {
       this.lastDoneSig = sig;
       this.clearFailureState();
-      this.emitState({ ...this.makeBaseState('ready'), ...target, seeds: cached.seeds, boss: cached });
+      this.emitState({ ...this.makeBaseState('ready'), ...target, seeds: cached.seeds, limits: cached.limits, boss: cached });
       return;
     }
     if (options.defer) {
@@ -1143,7 +1172,7 @@ export class SimService {
         if (!first.done) this.bossCache.delete(first.value);
       }
     }
-    this.emitState({ ...this.state, status: partial ? 'running' : 'ready', reason: '', seeds: boss.seeds, boss });
+    this.emitState({ ...this.state, status: partial ? 'running' : 'ready', reason: '', seeds: boss.seeds, bossProgress: undefined, limits: boss.limits, boss });
   }
 
   /**
@@ -1458,6 +1487,8 @@ export class SimService {
       isFutureWave: snap.isFutureWave,
       seat: snap.seat,
       isSelf: snap.isSelf,
+      bossProgress: undefined,
+      limits: undefined,
       boss: undefined,
       bossSelectedSeat: snap.boss && !this.lastListening && this.viewSeat === snap.seat ? snap.seat : undefined,
       result: keepOld ? this.state.result : null,
@@ -1468,6 +1499,12 @@ export class SimService {
     if (this.inflightId !== id) return;
     this.host.run({
       id, priority: this.opts.priority ?? 'high', snapshot: snap, seeds, seedOffset: this.inflightSeedOffset,
+      progress: bossProgress => {
+        if (id === this.inflightId && !this.state.boss) this.emitState({ ...this.state, bossProgress });
+      },
+      limits: limits => {
+        if (id === this.inflightId) this.emitState({ ...this.state, limits });
+      },
       boss: (boss, partial) => this.onBossResult(id, boss, partial),
       result: (result, raw) => this.onChildResult(id, result, raw),
       error: error => this.onChildError(id, error),
@@ -1649,6 +1686,8 @@ export class SimService {
       ...this.state,
       status: 'error',
       reason: '',
+      bossProgress: undefined,
+      limits: undefined,
       boss: undefined,
       result: keepCurrentResult ? this.state.result : null,
       stale: false,

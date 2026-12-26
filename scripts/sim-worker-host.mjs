@@ -19,6 +19,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { createBossProbe } from './boss-probe.mjs';
 import { activateVersion, runBossPrediction } from './sim-boss.mjs';
 import {
   resolveSpRoot,
@@ -1458,9 +1459,19 @@ async function handleRun(msg) {
 
   try {
     if (snapshot.round === 14 || snapshot.round === 15) {
+      const probe = mods.BOSS_PROBE_VERSION === 1
+        ? createBossProbe(mods, ctx.raw, `seat-${snapshot.seat}`, limits => {
+            if (!job.cancelled) send({ type: 'limits', id, limits });
+          })
+        : null;
       await runBossPrediction(snapshot, ctx, mods, builder, {
+        attachProbe: probe?.attach,
+        onProgress: progress => send({ type: 'bossProgress', id, progress }),
         cancelled: () => job.cancelled,
-        onResult: (boss, partial) => send({ type: 'boss', id, boss, partial }),
+        onResult: (boss, partial) => send({
+          type: 'boss', id, partial,
+          boss: { ...boss, limits: probe?.rows(), probeUnavailable: !probe, probeErrors: probe?.failures },
+        }),
       });
       return;
     }

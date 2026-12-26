@@ -66,3 +66,45 @@ for (const phase of ['prep', 'battle', 'assist', 'waiting', 'result', 'idle']) {
   assert.equal(layout.boss_predict.visible, phase === 'prep');
 }
 console.log('Boss 预测卡的首遍采样、伤害/血池、排行/阵亡、观战隔离、战报直点与阶段避让通过');
+
+const red = {
+  uid: 7, name: '甲', skill: 'S2', peak: 345000, count: 2, loss: 645000,
+  base: 262000, sources: ['魔王 S2 鼓舞', '铃兰 S3 脆弱'], approximate: false, snapshot: {},
+};
+const yellow = {
+  ...red, uid: 8, name: '乙', skill: '普攻', peak: 299999, count: 0, loss: 0, approximate: true,
+};
+const limits = [red, yellow];
+const warning = render({ status: 'running', boss: undefined, limits });
+const message = text(warning);
+for (const fragment of ['正在推演', '触限 1 项', '逼近 1 项', '已触限 · 甲 S2 · 峰值 345,000',
+  '带拐触限 · 本体 262,000', '累计 2 次 · 整击损失约 64.5万', '魔王 S2 鼓舞 + 铃兰 S3 脆弱',
+  '逼近 · 乙 普攻 · 峰值 299,999', '估算 · 去拐']) {
+  assert.ok(message.includes(fragment), fragment);
+}
+const one = patch => text(render({ limits: [{ ...red, ...patch }] }));
+assert.match(one({ base: 299999.01 }), /本体已触限 300,000/);
+assert.match(one({ base: null, sources: [] }), /去拐伤害未知.*待确认/);
+assert.doesNotMatch(one({ base: null }), /带拐触限|本体已触限/);
+assert.doesNotMatch(one(yellow), /已触限|带拐触限|整击损失/);
+assert.match(text(render({ boss: { ...boss, limits } })), /带拐触限/);
+assert.match(text(render({ boss: { ...boss, probeUnavailable: true } })), /不支持限伤检查/);
+assert.match(text(render({ boss: { ...boss, probeErrors: 1 } })), /限伤归因不完整/);
+for (const patch of [{ stale: true }, { round: 14 }, { seat: 3 }, { status: 'error' }, { isFutureWave: true }]) {
+  assert.doesNotMatch(text(render({ ...patch, limits })), /限伤|触限|逼近/);
+}
+const controls = warning.filter(n => n.props?.['data-direct-click'] || n.props?.['data-interactive-surface']);
+assert.equal(controls.length, 1);
+assert.equal(controls[0].type, 'button');
+const scrollBox = { scrollTop: 0, scrollHeight: 96, clientHeight: 48 };
+const click = () => controls[0].props.onClick({ currentTarget: {
+  closest: () => ({ querySelector: () => scrollBox }),
+} });
+click();
+assert.equal(scrollBox.scrollTop, 48);
+click();
+assert.equal(scrollBox.scrollTop, 0);
+console.log('Boss 限伤流式预警、去拐、临界取整、旧结果隔离和穿透翻页通过');
+
+assert.match(text(render({ status: 'running', boss: undefined, bossProgress: { seconds: 12, damage: 310000, remaining: 66 } })),
+  /已推演 12 秒 · 累计 31.0万 · 血池剩余 66%/);

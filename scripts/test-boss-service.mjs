@@ -1,5 +1,6 @@
 /**
  * npm run build 后运行 node scripts/test-boss-service.mjs。
+ * --team-scan 同一次联算旁听所有座位，查找可复现的触限案例。
  * --batch 使用 records/*.jsonl 的最后休整帧，不读开战后的敌人或战报来填充预测。
  */
 import assert from 'node:assert/strict';
@@ -64,7 +65,7 @@ function fixture(mode, round) {
 // 监听先于触发，缓存命中可能同步完成。首遍与全部种子分别计时。
 async function predict(run) {
   const start = performance.now();
-  let firstMs, partial, timer;
+  let progressMs, limitMs, firstMs, partial, timer;
   try {
     return await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error('推演等待超时 ' + svc.current.status)), 30000);
@@ -73,11 +74,13 @@ async function predict(run) {
         if (state.status === 'error' || state.status === 'unsupported') {
           reject(new Error(state.error || state.reason));
         }
+        if (state.bossProgress || state.boss) progressMs ??= elapsed;
+        if (state.limits?.length) limitMs ??= elapsed;
         if (state.boss && !state.stale) {
           firstMs ??= elapsed;
           if (state.status === 'running') partial ??= state.boss;
         }
-        if (state.status === 'ready') resolve({ state, firstMs, partial, wallMs: elapsed });
+        if (state.status === 'ready') resolve({ state, progressMs, limitMs, firstMs, partial, wallMs: elapsed });
       };
       run();
     });
@@ -95,6 +98,14 @@ function verify({ state, firstMs }, snap) {
   const b = state.boss;
   assert.ok(b && firstMs >= 0 && !state.stale);
   assert.equal(b.errors, 0);
+  assert.equal(b.probeUnavailable, false);
+  assert.equal(b.probeErrors, 0);
+  assert.deepEqual(b.limits, state.limits);
+  for (const row of state.limits) {
+    assert.ok(row.peak >= 270000 && (row.peak >= 300000) === (row.count > 0));
+    assert.ok(row.loss >= row.count * 300000);
+    assert.ok(row.base === null || Number.isFinite(row.base));
+  }
   assert.ok(b.poolHp > 0 && b.seeds >= 1);
   assert.ok(0 <= b.minDamage && b.minDamage <= b.meanDamage && b.meanDamage <= b.maxDamage);
   assert.ok(Number.isFinite(b.maxDamage) && Number.isFinite(b.elapsedMs));
@@ -211,8 +222,9 @@ async function batch() {
         const b = verify(run, snap);
         const row = {
           key, boss: snap.boss.name, players: b.participants, seeds: b.seeds,
-          firstMs: rounded(run.firstMs), wallMs: rounded(run.wallMs),
-          workerMs: b.elapsedMs, meanDamage: Math.round(b.meanDamage), killSec: b.killSec,
+          progressMs: rounded(run.progressMs), firstMs: rounded(run.firstMs), wallMs: rounded(run.wallMs),
+          limitMs: run.limitMs != null ? rounded(run.limitMs) : null,
+          limits: b.limits, workerMs: b.elapsedMs, meanDamage: Math.round(b.meanDamage), killSec: b.killSec,
           aura: aura && { stacks: aura.stacks, missed: aura.missed.map(u => u.name) },
         };
         rows.push(row);
@@ -230,6 +242,11 @@ async function batch() {
     r14: rows.filter(r => r.key.endsWith('R14')).length,
     r15: rows.filter(r => r.key.endsWith('R15')).length,
     missedAura: rows.filter(r => r.aura?.missed.length).length,
+    alerts: rows.filter(r => r.limits.length).length,
+    cancelledHits: rows.filter(r => r.limits.some(l => l.count)).length,
+    assisted: rows.filter(r => r.limits.some(l => l.count && l.base != null && Math.ceil(l.base) < 300000 && l.sources.length)).length,
+    avgLimitMs: mean(rows.flatMap(r => r.limitMs == null ? [] : [r.limitMs])),
+    avgProgressMs: mean(rows.map(r => r.progressMs)),
     avgFirstMs: mean(rows.map(r => r.firstMs)), warmFirstMs: mean(warm.map(r => r.firstMs)),
     avgWallMs: mean(rows.map(r => r.wallMs)), avgWorkerMs: mean(rows.map(r => r.workerMs)),
   }));
@@ -237,8 +254,92 @@ async function batch() {
   assert.equal(failures, 0);
 }
 
+// 通过与观战相同的服务接口复核两种带拐场景，避免仅测试脚本内辅助探针。
+async function verifyAssistExamples() {
+  for (const [stamp, name] of [['2026-12-17_21-23-38', '锏'], ['2026-12-05_17-49-21', '赤刃明霄陈']]) {
+    const entry = listPrivateRecords().find(r => r.name.startsWith(stamp));
+    if (!entry) continue;
+    svc.reset();
+    const engine = lastPrep(entry.file, [15]).next().value;
+    const snap = engine.buildSimSnapshot({ seat: 4 });
+    const run = await predict(() => svc.runManual(engine, { force: true, seat: 4 }));
+    const result = verify(run, snap);
+    const limits = result.limits.filter(l => l.name === name);
+    console.log(JSON.stringify({ stamp, name, limitMs: run.limitMs, limits }));
+    const assisted = limits.find(l => l.cause === 'assisted');
+    assert.ok(assisted && assisted.count && Math.ceil(assisted.base) < 300000);
+    if (name === '锏') {
+      assert.ok(assisted.sources.includes('魔王 S2 鼓舞'));
+      assert.ok(assisted.sources.some(label => label.includes('谢拉格挂冰')));
+    } else {
+      assert.ok(limits.some(l => l.cause === 'self' && l.base >= 300000));
+    }
+  }
+}
+
+async function scanTeam() {
+  const { loadSimModules, createSpecBuilder, versionToSpId } = await import('./sim-spec-builder.mjs');
+  const { createBossProbe } = await import('./boss-probe.mjs');
+  const { runBossPrediction } = await import('./sim-boss.mjs');
+  const mods = await loadSimModules(opts.spRoot);
+  const builder = createSpecBuilder(mods);
+  const versions = new Map();
+  let fights = 0, seats = 0, alerts = 0, capped = 0;
+  for (const { file, name } of listPrivateRecords()) {
+    for (const engine of lastPrep(file, [14, 15])) {
+      const snap = engine.buildSimSnapshot();
+      if (!snap?.boss) continue;
+      const spVersion = versionToSpId(snap.gameVersion);
+      if (!versions.has(spVersion)) {
+        const raw = mods.getVersionData(spVersion);
+        versions.set(spVersion, { spVersion, raw, ds: new mods.DataSource(raw), gds: new Map() });
+      }
+      const ctx = versions.get(spVersion);
+      const start = performance.now();
+      const probes = new Map();
+      for (const s of [snap, ...snap.teammates]) {
+        const pid = 'seat-' + s.seat;
+        const record = {};
+        record.probe = createBossProbe(mods, ctx.raw, pid, () => { record.first ??= rounded(performance.now() - start); });
+        probes.set(pid, record);
+      }
+      let seed = 0;
+      const observed = { ...mods, createBattleFromSpec(...args) {
+        const battle = mods.createBattleFromSpec(...args);
+        const bySeat = new Map();
+        for (const [pid, { probe }] of probes) {
+          probe.attach(battle, pid, seed + 1);
+          bySeat.set(pid, battle.bossHitProbe);
+        }
+        battle.bossHitProbe = {
+          factor(...f) { for (const p of bySeat.values()) p.factor(...f); },
+          hit(ctx, ...rest) { bySeat.get((ctx.credit ?? ctx.source)?.ownerId)?.hit(ctx, ...rest); },
+        };
+        return battle;
+      } };
+      const result = await runBossPrediction(snap, ctx, observed, builder, { onResult: () => seed++ });
+      assert.equal(result.errors, 0);
+      fights++;
+      for (const [pid, { probe, first }] of probes) {
+        seats++;
+        assert.equal(probe.failures, 0);
+        const limits = probe.rows();
+        if (!limits.length) continue;
+        alerts++;
+        if (limits.some(row => row.count)) capped++;
+        console.log(JSON.stringify({ key: name.slice(0, 19), round: snap.round, pid, first, limits }));
+      }
+    }
+  }
+  console.log(JSON.stringify({ fights, seats, alerts, capped }));
+}
+
 try {
-  if (process.argv.includes('--batch')) await batch();
+  if (process.argv.includes('--team-scan')) await scanTeam();
+  else if (process.argv.includes('--batch')) {
+    await verifyAssistExamples();
+    await batch();
+  }
   else await regression();
 } finally {
   svc.dispose();
