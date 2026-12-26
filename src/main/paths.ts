@@ -48,7 +48,21 @@ export interface AppPaths {
   exportsDir: string;
   logsDir: string;
   selftestDir: string;
+  pluginsDir: string;
   spRoot: string;
+}
+
+/**
+ * 解析独立的用户插件目录（与 resources/app-manifest.json 增量更新彻底解耦）。
+ * 优先级：AK_PLUGINS_DIR > AK_DATA_DIR/plugins > userDataDir/plugins。
+ * 封装为独立 helper，便于后续与 REQ-035 自定义本地数据目录解耦。
+ */
+export function getPluginsDir(userDataDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  const envPluginsDir = trimEnv(env, 'AK_PLUGINS_DIR');
+  if (envPluginsDir) return path.resolve(envPluginsDir);
+  const envDataDir = trimEnv(env, 'AK_DATA_DIR');
+  const base = envDataDir ? path.resolve(envDataDir) : path.resolve(userDataDir);
+  return path.join(base, 'plugins');
 }
 
 function trimEnv(env: NodeJS.ProcessEnv, key: string): string {
@@ -120,6 +134,7 @@ export function resolveAppPaths(input: ResolveAppPathsInput): AppPaths {
   const logsDir = path.join(writableRoot, 'logs');
   const updatesDir = path.join(envDataDir ? writableRoot : userDataDir, 'updates');
   const selftestDir = isPackaged ? path.join(userDataDir, 'selftest') : path.join(appRoot, 'shots', 'selftest');
+  const pluginsDir = getPluginsDir(userDataDir, env);
 
   const scriptsDir = path.join(runtimeRoot, 'scripts');
   const spRoot = findStrongholdProtocolRoot({
@@ -155,6 +170,7 @@ export function resolveAppPaths(input: ResolveAppPathsInput): AppPaths {
     exportsDir,
     logsDir,
     selftestDir,
+    pluginsDir,
     spRoot,
   };
 }
