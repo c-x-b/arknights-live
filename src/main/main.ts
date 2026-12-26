@@ -40,6 +40,7 @@ import {
   VideoPreferences,
 } from '../live/video-prefs';
 import { loadTerrainMap, loadRouteData } from './maps';
+import { ComputeRegistry } from './plugins/compute';
 import { SimService, SimWorkerHostClient, type SimViewState } from './sim-service';
 import { FrameStream, ReplayController } from './replay-controller';
 import { inspectAssetsHealth, resolveAppPaths, type AppPaths } from './paths';
@@ -155,7 +156,7 @@ let overlayController: OverlayController | null = null;
 let guideService: GuideService | null = null;
 type StudioSource = 'live' | 'replay';
 let studioSource: StudioSource = 'live';
-let simHost: SimWorkerHostClient;
+let simHost: ComputeRegistry;
 let liveSimService: SimService;
 let replaySimService: SimService;
 let chess: ChessData;
@@ -1033,7 +1034,15 @@ app.whenReady().then(() => {
   const calibrationFile = calibrationEnv
     ? path.resolve(calibrationEnv)
     : path.join(appPaths.writableRoot, 'sim-calibration.jsonl');
-  simHost = new SimWorkerHostClient(simBaseOptions);
+  simHost = new ComputeRegistry(new SimWorkerHostClient(simBaseOptions), {
+    createExact: path.relative(appPaths.spRoot, builtinRoot) ? () => new SimWorkerHostClient({
+      hostScript: appPaths.simWorkerHostScript, spRoot: builtinRoot, onLog: simBaseOptions.onLog,
+    }) : undefined,
+    invalidate: () => {
+      liveSimService.invalidateEngineResults();
+      replaySimService.invalidateEngineResults();
+    },
+  });
   liveSimService = new SimService({
     ...simBaseOptions, sharedHost: simHost, priority: 'high',
     ...(calibrationEnabled ? {
@@ -1070,6 +1079,10 @@ app.whenReady().then(() => {
     currentAppVersion: readPackageVersion(),
     onLog: appLogger.scoped('plugins'),
     onChange: (snap) => {
+      if (pluginManager && simHost.sync(pluginManager)) {
+        liveSimService.changeProvider();
+        replaySimService.changeProvider();
+      }
       sendStudio('plugins:state', snap);
       const nextThemeKey = snap.activeTheme ? `${snap.activeTheme.pluginId}@${snap.activeTheme.revision}` : '';
       if (nextThemeKey !== lastPushedThemeKey) {
@@ -1079,6 +1092,7 @@ app.whenReady().then(() => {
       }
     },
   });
+  simHost.sync(pluginManager);
   const initialTheme = pluginManager.getActiveTheme();
   lastPushedThemeKey = initialTheme ? `${initialTheme.pluginId}@${initialTheme.revision}` : '';
   const initialVoice = pluginManager.getActiveVoice();

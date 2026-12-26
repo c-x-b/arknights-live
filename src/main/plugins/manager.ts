@@ -17,6 +17,8 @@ import { ALLOWED_AUDIO_MIME, ALLOWED_IMAGE_MIME, MAX_SCANNED_PLUGINS, isValidPlu
 import {
   ActiveThemePayload,
   ActiveVoicePayload,
+  COMPUTE_KINDS,
+  ComputePluginKind,
   DEFAULT_PLUGIN_AUDIO_SETTINGS,
   PluginActionResult,
   PluginAudioSettings,
@@ -44,6 +46,7 @@ function clampVolume(v: unknown, fallback = DEFAULT_PLUGIN_AUDIO_SETTINGS.volume
 function defaultRegistryState(): PluginRegistryState {
   return {
     schemaVersion: 1,
+    compute: {},
     activeThemeId: null,
     activeVoiceId: null,
     audio: { ...DEFAULT_PLUGIN_AUDIO_SETTINGS },
@@ -55,6 +58,13 @@ function normalizeRegistryState(raw: unknown): PluginRegistryState {
   const base = defaultRegistryState();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const obj = raw as Record<string, unknown>;
+  const compute = base.compute;
+  for (const kind of COMPUTE_KINDS) {
+    const selection = (obj.compute as PluginRegistryState['compute'] | undefined)?.[kind];
+    if (selection && isValidPluginId(selection.id) && typeof selection.digest === 'string' && /^[a-f0-9]{64}$/.test(selection.digest)) {
+      compute[kind] = { id: selection.id, digest: selection.digest };
+    }
+  }
   const activeThemeId = isValidPluginId(obj.activeThemeId) ? obj.activeThemeId : null;
   const activeVoiceId = isValidPluginId(obj.activeVoiceId) ? obj.activeVoiceId : null;
   const rawAudio = obj.audio && typeof obj.audio === 'object' && !Array.isArray(obj.audio)
@@ -66,6 +76,7 @@ function normalizeRegistryState(raw: unknown): PluginRegistryState {
   };
   return {
     schemaVersion: 1,
+    compute,
     activeThemeId,
     activeVoiceId,
     audio,
@@ -83,6 +94,8 @@ export class PluginManager implements PluginAssetResolver {
   private activeVoice: ActiveVoicePayload | null = null;
   private fallbackNotice: string | null = null;
   private revision = 0;
+  private computeGeneration = { 'sim-backend': 0, 'formation-proposer': 0 };
+  private computeNotices: PluginRuntimeSnapshot['computeNotices'] = {};
   private themeRevision = 0;
   private voiceRevision = 0;
   private lastThemeSig = '';
@@ -153,6 +166,7 @@ export class PluginManager implements PluginAssetResolver {
       activeVoice: this.getActiveVoice(),
       audio: { ...this.registry.audio },
       fallbackNotice: this.fallbackNotice,
+      computeNotices: { ...this.computeNotices },
       revision: this.revision,
     };
   }
@@ -183,7 +197,7 @@ export class PluginManager implements PluginAssetResolver {
     }
   }
 
-  private saveRegistry(): void {
+  private saveRegistry(): boolean {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -197,6 +211,7 @@ export class PluginManager implements PluginAssetResolver {
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       fs.writeFileSync(tmpPath, content, 'utf8');
       fs.renameSync(tmpPath, this.registryPath);
+      return true;
     } catch (err) {
       try {
         if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
@@ -206,6 +221,7 @@ export class PluginManager implements PluginAssetResolver {
       this.log('error', 'failed to save registry.json', {
         error: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }
 
@@ -232,7 +248,7 @@ export class PluginManager implements PluginAssetResolver {
     this.opts.onChange?.(this.getSnapshot());
   }
 
-  reload(opts: { silent?: boolean } = {}): PluginRuntimeSnapshot {
+  reload(opts: { silent?: boolean; refreshCompute?: boolean } = {}): PluginRuntimeSnapshot {
     this.revision += 1;
     this.entries.clear();
     this.records = [];
@@ -265,7 +281,7 @@ export class PluginManager implements PluginAssetResolver {
         });
         // 确保当前已启用插件优先被纳入扫描，避免被排序截断误触发回退
         const pinned = new Set<string>(
-          [this.registry.activeThemeId, this.registry.activeVoiceId].filter(
+          [this.registry.activeThemeId, this.registry.activeVoiceId, ...COMPUTE_KINDS.map(k => this.registry.compute[k]?.id)].filter(
             (id): id is string => Boolean(id && folderNames.includes(id)),
           ),
         );
@@ -354,6 +370,24 @@ export class PluginManager implements PluginAssetResolver {
       this.lastVoiceSig = '';
     }
 
+    for (const kind of COMPUTE_KINDS) {
+      const selection = this.registry.compute[kind];
+      if (!selection) continue;
+      const hit = this.entries.get(selection.id);
+      const valid = hit?.record.manifest?.kind === kind && hit.compute?.digest === selection.digest;
+      if (opts.refreshCompute !== false || !valid) {
+        this.computeGeneration[kind]++;
+        delete this.computeNotices[kind];
+      }
+      if (valid) {
+        hit.record.enabled = true;
+      } else {
+        delete this.registry.compute[kind];
+        fallbackMessages.push(`计算插件 "${selection.id}" 已变更或不可用，已停用。请检查后重新授权`);
+        registryDirty = true;
+      }
+    }
+
     this.fallbackNotice = fallbackMessages.length > 0 ? fallbackMessages.join('；') : null;
     if (registryDirty) {
       this.saveRegistry();
@@ -367,12 +401,75 @@ export class PluginManager implements PluginAssetResolver {
     return this.getSnapshot();
   }
 
+  setComputeNotice(kind: ComputePluginKind, reason: string | null): void {
+    if ((this.computeNotices[kind] ?? null) === reason) return;
+    if (reason) this.computeNotices[kind] = reason;
+    else delete this.computeNotices[kind];
+    this.revision++;
+    this.emitChange();
+  }
+
+  /** 不向渲染进程传递可执行路径。每次实际启动前复核授权、内容与文件位置。 */
+  getCompute(kind: ComputePluginKind) {
+    const selection = this.registry.compute[kind];
+    if (!selection) return null;
+    const manifest = this.entries.get(selection.id)?.record.manifest;
+    if (manifest?.kind !== kind) return null;
+    const generation = this.computeGeneration[kind];
+    return {
+      id: selection.id,
+      key: `${selection.id}@${generation}:${selection.digest}`,
+      gameVersions: manifest.compat?.gameVersions?.slice(),
+      resolveEntry: () => {
+        if (generation !== this.computeGeneration[kind] || selection !== this.registry.compute[kind])
+          throw new Error('计算插件授权已失效');
+        const check = validatePluginDirectory(path.join(this.pluginsDir, selection.id), {
+          requireDirNameMatchId: true, currentAppVersion: this.opts.currentAppVersion,
+        });
+        if (check.record.manifest?.kind !== kind || check.compute?.digest !== selection.digest)
+          throw new Error('计算插件已变更，请重载后重新授权');
+        return check.compute.entry;
+      },
+    };
+  }
+
+  async setActiveCompute(kind: ComputePluginKind, id: string | null,
+    confirm: (digest: string) => Promise<boolean>): Promise<PluginActionResult> {
+    const fail = (error: string) => ({ ok: false, error, snapshot: this.getSnapshot() });
+    if (!COMPUTE_KINDS.includes(kind)) return fail('未知计算插件类型');
+    const previous = this.registry.compute[kind];
+    if (id === null) {
+      delete this.registry.compute[kind];
+    } else {
+      const hit = this.entries.get(id);
+      if (!hit?.compute || hit.record.manifest?.kind !== kind) return fail('未找到可用计算插件');
+      const { digest } = hit.compute;
+      if (!await confirm(digest)) return fail('未授权运行计算插件');
+      if (this.entries.get(id) !== hit || this.registry.compute[kind] !== previous)
+        return fail('插件列表已更新，请重新选择');
+      this.registry.compute[kind] = { id, digest };
+    }
+    const saved = this.saveRegistry();
+    if (!saved && id !== null) {
+      if (previous) this.registry.compute[kind] = previous;
+      else delete this.registry.compute[kind];
+      return fail('无法保存授权，未启用计算插件');
+    }
+    this.computeGeneration[kind]++;
+    delete this.computeNotices[kind];
+    // 对话框打开期间磁盘可能发生变化，重新扫描并核对刚才确认的指纹。
+    const snapshot = this.reload({ refreshCompute: false });
+    if (!saved) return fail('本次已停用，但无法保存设置。重启前请移除该插件');
+    if (id !== null && !this.registry.compute[kind]) return fail('插件已变更，未启动');
+    return { ok: true, snapshot };
+  }
+
   setActiveTheme(pluginId: string | null): PluginActionResult {
     if (pluginId === null || pluginId === '') {
       this.registry.activeThemeId = null;
       this.fallbackNotice = null;
       this.saveRegistry();
-      return { ok: true, snapshot: this.reload() };
+      return { ok: true, snapshot: this.reload({ refreshCompute: false }) };
     }
 
     if (!isValidPluginId(pluginId)) {
@@ -402,7 +499,7 @@ export class PluginManager implements PluginAssetResolver {
         this.registry.activeThemeId = null;
         this.saveRegistry();
       }
-      this.reload({ silent: true });
+      this.reload({ silent: true, refreshCompute: false });
       this.fallbackNotice = wasActive
         ? `主题包 "${pluginId}" 校验失败（${reason}），已自动回退默认主题`
         : `主题包 "${pluginId}" 启用失败（${reason}），已保持当前主题不变`;
@@ -413,7 +510,7 @@ export class PluginManager implements PluginAssetResolver {
     this.registry.activeThemeId = pluginId;
     this.fallbackNotice = null;
     this.saveRegistry();
-    return { ok: true, snapshot: this.reload() };
+    return { ok: true, snapshot: this.reload({ refreshCompute: false }) };
   }
 
   setActiveVoice(pluginId: string | null): PluginActionResult {
@@ -421,7 +518,7 @@ export class PluginManager implements PluginAssetResolver {
       this.registry.activeVoiceId = null;
       this.fallbackNotice = null;
       this.saveRegistry();
-      return { ok: true, snapshot: this.reload() };
+      return { ok: true, snapshot: this.reload({ refreshCompute: false }) };
     }
 
     if (!isValidPluginId(pluginId)) {
@@ -450,7 +547,7 @@ export class PluginManager implements PluginAssetResolver {
         this.registry.activeVoiceId = null;
         this.saveRegistry();
       }
-      this.reload({ silent: true });
+      this.reload({ silent: true, refreshCompute: false });
       this.fallbackNotice = wasActive
         ? `语音包 "${pluginId}" 校验失败（${reason}），已自动停用`
         : `语音包 "${pluginId}" 启用失败（${reason}），已保持当前设置不变`;
@@ -461,7 +558,7 @@ export class PluginManager implements PluginAssetResolver {
     this.registry.activeVoiceId = pluginId;
     this.fallbackNotice = null;
     this.saveRegistry();
-    return { ok: true, snapshot: this.reload() };
+    return { ok: true, snapshot: this.reload({ refreshCompute: false }) };
   }
 
   setAudioSettings(patch: Partial<PluginAudioSettings>, opts?: { deferSave?: boolean }): PluginRuntimeSnapshot {
@@ -495,7 +592,7 @@ export class PluginManager implements PluginAssetResolver {
         snapshot: this.getSnapshot(),
       };
     }
-    const snapshot = this.reload();
+    const snapshot = this.reload({ refreshCompute: false });
     return {
       ok: true,
       pluginId: res.pluginId,
@@ -517,7 +614,7 @@ export class PluginManager implements PluginAssetResolver {
         snapshot: this.getSnapshot(),
       };
     }
-    const snapshot = this.reload();
+    const snapshot = this.reload({ refreshCompute: false });
     return {
       ok: true,
       pluginId: res.pluginId,

@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('api', {
   pluginsReload: () => ipcRenderer.invoke('plugins:reload'),
   pluginsSetTheme: (pluginId: string | null) => ipcRenderer.invoke('plugins:theme:set', pluginId),
   pluginsSetVoice: (pluginId: string | null) => ipcRenderer.invoke('plugins:voice:set', pluginId),
+  pluginsSetCompute: (kind: string, id: string | null) => ipcRenderer.invoke('plugins:compute:set', kind, id),
   pluginsSetAudio: (patch: { muted?: boolean; volume?: number }, opts?: { deferSave?: boolean }) =>
     ipcRenderer.invoke('plugins:audio:set', patch, opts),
   pluginsOpenDir: () => ipcRenderer.invoke('plugins:open-dir'),

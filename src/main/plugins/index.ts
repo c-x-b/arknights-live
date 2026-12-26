@@ -45,6 +45,22 @@ export function registerPluginIpc(opts: RegisterPluginIpcOptions): void {
     onVoicePackChanged?.(res.snapshot.activeVoiceId);
     return res;
   });
+  ipcMain.handle('plugins:compute:set', (event, kind: unknown, id: unknown) => {
+    const parent = getParentWindow();
+    if (!parent || event.sender !== parent.webContents || event.senderFrame !== parent.webContents.mainFrame ||
+        (kind !== 'sim-backend' && kind !== 'formation-proposer') || (id !== null && typeof id !== 'string')) {
+      return { ok: false, error: '无效的计算插件操作', snapshot: manager.getSnapshot() };
+    }
+    return manager.setActiveCompute(kind, id, async digest => {
+      const result = await dialog.showMessageBox(parent, {
+        type: 'warning', title: '信任此计算插件？',
+        buttons: ['取消', '信任并启用'], defaultId: 0, cancelId: 0,
+        message: `允许 ${id}（${kind}）在此电脑上运行代码？`,
+        detail: `此插件会接收对局快照。子进程没有沙箱限制，可使用当前账户权限读写文件和访问网络。请仅启用来源可信的插件。\n\n清单和入口 SHA-256\n${digest}`,
+      });
+      return result.response === 1 && !parent.isDestroyed() && event.senderFrame === parent.webContents.mainFrame;
+    });
+  });
   ipcMain.handle('plugins:audio:set', (_e, patch: unknown, opts?: { deferSave?: boolean }) => {
     const safePatch: Partial<PluginAudioSettings> = {};
     if (patch && typeof patch === 'object' && !Array.isArray(patch)) {

@@ -1,30 +1,24 @@
-/**
- * REQ-023 Phase A 插件化框架底座共享类型契约。
- *
- * 严格遵循声明式零代码资源包边界：
- * - Phase A 仅启用 `theme`（CSS Token 覆写）与 `voice`（事件音频总线）；
- * - 预留未来只读/计算扩展 `kind` 与 `permissions` 契约，识别但安全跳过，不崩溃不越权。
- */
-
+/** 资源包为纯声明式。计算插件须另经本机用户授权，才能在独立进程执行。 */
 export const PLUGIN_API_VERSION = 1;
 export const PLUGIN_PROTOCOL_SCHEME = 'ak-plugin';
 
-export type SupportedPluginKind = 'theme' | 'voice';
-export type FuturePluginKind = 'overlay-widget' | 'sim-backend' | 'formation-proposer' | 'review-template';
+export const COMPUTE_KINDS = ['sim-backend', 'formation-proposer'] as const;
+export type ComputePluginKind = typeof COMPUTE_KINDS[number];
+export type SupportedPluginKind = 'theme' | 'voice' | ComputePluginKind;
+export type FuturePluginKind = 'overlay-widget' | 'review-template';
 export type PluginKind = SupportedPluginKind | FuturePluginKind;
-
-export const SUPPORTED_PLUGIN_KINDS: readonly SupportedPluginKind[] = ['theme', 'voice'];
-export const FUTURE_PLUGIN_KINDS: readonly FuturePluginKind[] = [
-  'overlay-widget',
-  'sim-backend',
-  'formation-proposer',
-  'review-template',
-];
+export const SUPPORTED_PLUGIN_KINDS: readonly SupportedPluginKind[] = ['theme', 'voice', ...COMPUTE_KINDS];
+export const FUTURE_PLUGIN_KINDS: readonly FuturePluginKind[] = ['overlay-widget', 'review-template'];
 
 export type PhaseAPermission = 'ui:tokens' | 'audio:events';
-export const PHASE_A_PERMISSIONS_BY_KIND: Readonly<Record<SupportedPluginKind, readonly PhaseAPermission[]>> = {
+export const PHASE_A_PERMISSIONS_BY_KIND: Readonly<Record<'theme' | 'voice', readonly PhaseAPermission[]>> = {
   theme: ['ui:tokens'],
   voice: ['audio:events'],
+};
+export const PERMISSIONS_BY_KIND: Readonly<Record<SupportedPluginKind, readonly string[]>> = {
+  ...PHASE_A_PERMISSIONS_BY_KIND,
+  'sim-backend': ['sim:run'],
+  'formation-proposer': ['formation:propose'],
 };
 
 export const APP_EVENT_TYPES = [
@@ -125,6 +119,7 @@ export const DEFAULT_PLUGIN_AUDIO_SETTINGS: PluginAudioSettings = {
 
 export interface PluginRegistryState {
   schemaVersion: 1;
+  compute: Partial<Record<ComputePluginKind, { id: string; digest: string }>>;
   activeThemeId: string | null;
   activeVoiceId: string | null;
   audio: PluginAudioSettings;
@@ -157,6 +152,7 @@ export interface PluginRuntimeSnapshot {
   activeVoice: ActiveVoicePayload | null;
   audio: PluginAudioSettings;
   fallbackNotice: string | null;
+  computeNotices: Partial<Record<ComputePluginKind, string>>;
   revision: number;
 }
 

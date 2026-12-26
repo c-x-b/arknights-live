@@ -259,6 +259,8 @@ export interface StudioBridgeApi {
   pluginsReload?: () => Promise<import('../../src/main/plugins/types').PluginRuntimeSnapshot>;
   pluginsSetTheme?: (pluginId: string | null) => Promise<import('../../src/main/plugins/types').PluginActionResult>;
   pluginsSetVoice?: (pluginId: string | null) => Promise<import('../../src/main/plugins/types').PluginActionResult>;
+  pluginsSetCompute?: (kind: import('../../src/main/plugins/types').ComputePluginKind, id: string | null) =>
+    Promise<import('../../src/main/plugins/types').PluginActionResult>;
   pluginsSetAudio?: (
     patch: Partial<import('../../src/main/plugins/types').PluginAudioSettings>,
     opts?: { deferSave?: boolean },

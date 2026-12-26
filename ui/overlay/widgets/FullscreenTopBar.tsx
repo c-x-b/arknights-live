@@ -351,7 +351,7 @@ export function FullscreenTopBar({
               type="button"
               class={`ov-top-btn ${simRunning ? 'busy' : ''}`}
               onClick={onRerunSim}
-              title="追加采样重算当前波次推演"
+              title="重算当前波次推演"
             >
               {simRunning ? '↻ 推演中' : '↻ 重算'}
             </button>

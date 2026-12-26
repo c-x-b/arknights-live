@@ -2,7 +2,7 @@
  * 设置页独立子组件：插件与资源包管理（主题包 / 语音音效包 / 异常隔离 / 目录导入与热重载）。
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { PluginRecord, PluginRuntimeSnapshot } from '../../../src/main/plugins/types';
+import { COMPUTE_KINDS, type ComputePluginKind, type PluginRecord, type PluginRuntimeSnapshot } from '../../../src/main/plugins/types';
 import { Row, Toggle } from '../career/Companion';
 import { previewPluginVoiceClip, stopPluginVoicePreview } from './useStudioPluginRuntime';
 import './PluginManagerSection.css';
@@ -180,6 +180,21 @@ export function PluginManagerSection() {
     }
   };
 
+  const handleCompute = async (kind: ComputePluginKind, id: string | null) => {
+    if (busy || !api?.pluginsSetCompute) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.pluginsSetCompute(kind, id);
+      setSnapshot(res.snapshot);
+      if (!res.ok) setNotice({ kind: 'warn', text: res.error || '切换计算插件失败' });
+    } catch {
+      setNotice({ kind: 'err', text: '无法切换计算插件' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAudioPatch = async (patch: { muted?: boolean; volume?: number }, opts?: { deferSave?: boolean }) => {
     if (!api?.pluginsSetAudio) return;
     try {
@@ -250,7 +265,7 @@ export function PluginManagerSection() {
       <div class="settings-card-head">
         <h2>插件与资源包</h2>
         <span class="setting-desc">
-          声明式零代码扩展 · 主题 {themePlugins.length} · 语音 {voicePlugins.length}
+          主题 {themePlugins.length} · 语音 {voicePlugins.length}
           {errorPlugins.length > 0 ? ` · 异常 ${errorPlugins.length}` : ''}
         </span>
       </div>
@@ -442,6 +457,43 @@ export function PluginManagerSection() {
             <div class="plg-empty">尚未安装语音/音效包。导入后可启用并在实局中响应开局、休整、漏怪预警、盟约升阶与 Boss 来袭事件。</div>
           )}
         </div>
+      </div>
+
+      <div class="plg-group">
+        <div class="plg-group-head">
+          <span class="plg-group-title">推演与阵型插件</span>
+          <span class="plg-group-sub">外置插件运行本机代码，请仅授权可信来源</span>
+        </div>
+        {COMPUTE_KINDS.map(kind => {
+          const choices = plugins.filter(p => p.status === 'ready' && p.manifest?.kind === kind);
+          const selected = choices.find(p => p.enabled);
+          const backend = kind === 'sim-backend';
+          const reason = snapshot?.computeNotices?.[kind];
+          return (
+            <div class="plg-list" key={kind}>
+              <div class="plg-item">
+                <div class="plg-item-main">
+                  <div class="plg-item-name">
+                    {backend ? '推演引擎' : '阵型提案'} · {selected?.id || (backend ? '内置 stronghold-js' : '未启用')}
+                  </div>
+                  {reason && <div role="status" class="plg-item-err">{reason}</div>}
+                </div>
+              </div>
+              {choices.map(p => (
+                <div class={`plg-item ${p.enabled ? 'is-active' : ''}`} key={p.id}>
+                  <div class="plg-item-main">
+                    <div class="plg-item-name">{p.manifest?.name} · {p.id}</div>
+                    <div class="plg-item-meta">{summarizeMeta(p)}</div>
+                  </div>
+                  <button type="button" class="btn-ghost" disabled={busy}
+                    onClick={() => void handleCompute(kind, p.enabled ? null : p.id)}>
+                    {p.enabled ? '停用' : '检查并启用'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          );
+        })}
       </div>
 
       {/* 异常隔离与未支持类型 */}

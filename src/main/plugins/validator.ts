@@ -1,6 +1,7 @@
 /**
  * 插件目录与清单（plugin.json / tokens.css / triggers.json）严格校验器。
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseSemver } from '../updater';
@@ -26,7 +27,7 @@ import {
   AppEventType,
   FUTURE_PLUGIN_KINDS,
   FuturePluginKind,
-  PHASE_A_PERMISSIONS_BY_KIND,
+  PERMISSIONS_BY_KIND,
   PLUGIN_API_VERSION,
   PluginCompat,
   PluginManifest,
@@ -43,6 +44,7 @@ const FUTURE_KIND_SET = new Set<string>(FUTURE_PLUGIN_KINDS);
 
 export interface ValidatedPluginEntry {
   record: PluginRecord;
+  compute?: { entry: string; digest: string };
   pluginDir: string;
   themePayload: Omit<ActiveThemePayload, 'revision'> | null;
   voicePayload: Omit<ActiveVoicePayload, 'revision'> | null;
@@ -395,8 +397,10 @@ export function validatePluginDirectory(pluginDir: string, opts: ValidatePluginO
   }
 
   let rawManifest: unknown;
+  let manifestBytes: Buffer;
   try {
-    rawManifest = JSON.parse(fs.readFileSync(manifestFile.realPath, 'utf8'));
+    manifestBytes = fs.readFileSync(manifestFile.realPath);
+    rawManifest = JSON.parse(manifestBytes.toString('utf8'));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return makeError([`plugin.json 解析失败（JSON 格式错误）: ${msg}`]);
@@ -469,7 +473,7 @@ export function validatePluginDirectory(pluginDir: string, opts: ValidatePluginO
   let permissions: string[] = [];
   if (rawManifest.permissions === undefined) {
     if (isSupportedKind) {
-      permissions = [...PHASE_A_PERMISSIONS_BY_KIND[rawKind as SupportedPluginKind]];
+      permissions = [...PERMISSIONS_BY_KIND[rawKind as SupportedPluginKind]];
     }
   } else if (!Array.isArray(rawManifest.permissions) || !rawManifest.permissions.every((p) => typeof p === 'string' && p.trim().length > 0)) {
     schemaErrors.push('permissions 必须是非空字符串数组');
@@ -494,7 +498,7 @@ export function validatePluginDirectory(pluginDir: string, opts: ValidatePluginO
     permissions,
   };
 
-  // 未来保留扩展点（如 overlay-widget / sim-backend / formation-proposer）：安全识别并跳过
+  // 未来保留扩展点（如 overlay-widget）：安全识别并跳过
   if (isFutureKind) {
     return {
       record: {
@@ -532,13 +536,33 @@ export function validatePluginDirectory(pluginDir: string, opts: ValidatePluginO
   }
 
   const supportedKind = manifest.kind as SupportedPluginKind;
-  const allowedPerms = PHASE_A_PERMISSIONS_BY_KIND[supportedKind];
+  const allowedPerms = PERMISSIONS_BY_KIND[supportedKind];
   const badPerms = manifest.permissions.filter((p) => !(allowedPerms as readonly string[]).includes(p));
   if (badPerms.length > 0) {
     return makeError(
       [`${supportedKind} 插件声明了未授权权限: ${badPerms.join(', ')}（仅允许: ${allowedPerms.join(', ')}）`],
       manifest,
     );
+  }
+
+  if (supportedKind === 'sim-backend' || supportedKind === 'formation-proposer') {
+    // 只接受自包含脚本，避免未纳入信任指纹的同包依赖。
+    if (treeAudit.fileCount !== 2) return makeError(['计算插件仅允许 plugin.json 和一个入口脚本'], manifest);
+    const script = resolveSafePluginFile(pluginDir, manifest.entry, {
+      allowedExtensions: ['.mjs', '.cjs'], maxBytes: 4 * 1024 * 1024,
+    });
+    if (!script.ok) return makeError([script.error], manifest);
+    try {
+      const digest = createHash('sha256')
+        .update(manifestBytes).update('\0').update(fs.readFileSync(script.realPath)).digest('hex');
+      return {
+        record: { id: manifest.id, dirName, status: 'ready', enabled: false, manifest, errors: [], warnings: [] },
+        pluginDir, themePayload: null, voicePayload: null,
+        compute: { entry: script.realPath, digest },
+      };
+    } catch {
+      return makeError(['读取计算插件入口失败'], manifest);
+    }
   }
 
   if (supportedKind === 'theme') {

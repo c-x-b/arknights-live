@@ -81,7 +81,7 @@ export function SimPredictWidget({ state, sim, assetsBase, unlocked, onRerun, on
                 class="ov-btn ov-btn-direct"
                 data-direct-click="1"
                 onClick={onRerun}
-                title={isTeammate ? `追加采样重算队友 ${targetSeat}P` : '追加采样重算当前波次'}
+                title={isTeammate ? `重算队友 ${targetSeat}P` : '重算当前波次'}
                 style={{ padding: '1px 5px', fontSize: '10.5px' }}
               >
                 ↻

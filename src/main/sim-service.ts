@@ -92,6 +92,8 @@ interface BountyCounts {
 }
 
 export interface SimResult {
+  /** 外置结果不进入内置引擎校准账本。 */
+  providerId?: string;
   bountySummary?: SimBountySummary | null;
   diagnosis?: SimDiagnosis | null;
   round: number;
@@ -550,7 +552,7 @@ export interface SimServiceOptions {
   onLog?: LogSink;
   prefsFile: string;
   nodeExecPath?: string;
-  sharedHost?: SimWorkerHostClient;
+  sharedHost?: SimHost;
   priority?: 'high' | 'low';
   writePrefs?: boolean;
   /** 可选时钟注入（供单测控制失败退避时间）。 */
@@ -574,7 +576,9 @@ interface PendingCalibration {
   hasLoadouts: boolean;
   frozenAt: string;
 }
-interface SimJob {
+export type SimHost = Pick<SimWorkerHostClient, 'ready' | 'nextId' | 'run' | 'cancel' | 'dispose'>;
+export interface SimJob {
+  resetProgress?: () => void;
   id: number;
   priority: 'high' | 'low';
   snapshot: SimSnapshot;
@@ -802,7 +806,7 @@ const DEFAULT_ERROR_RETRY_BACKOFF_MS = [10_000, 30_000];
 export class SimService {
   private prefs: SimPreferences;
   private available: boolean;
-  private readonly host: SimWorkerHostClient;
+  private readonly host: SimHost;
   private disposed = false;
   private deferAuto = false;
   private inflightManual = false;
@@ -819,6 +823,7 @@ export class SimService {
   private readonly bossCache = new Map<string, BossPrediction>();
   private readonly resultCache = new Map<string, CachedSimulation>();
   private lastListening = false;
+  private lastPlaying = false;
   private debounceTimer: NodeJS.Timeout | null = null;
 
   private viewSeat: number | null = null;
@@ -920,6 +925,16 @@ export class SimService {
       this.resultCache.clear();
       this.bossCache.clear();
     }
+  }
+
+  /** 显式更换计算插件时取消旧请求，保留回放视角、对局和实绩。 */
+  changeProvider(): void {
+    this.clearResults();
+    if (!this.available || !this.prefs.enabled || this.disposed) return;
+    this.emitState(this.makeBaseState('idle'));
+    if (this.lastEngine) this.onEngineUpdate(this.lastEngine, this.lastEngine.current, {
+      listening: this.lastListening, playing: this.lastPlaying, deferAuto: this.deferAuto,
+    });
   }
 
   private nowMs(): number {
@@ -1185,6 +1200,7 @@ export class SimService {
   ): void {
     this.lastEngine = engine;
     this.lastListening = ctx.listening;
+    this.lastPlaying = ctx.playing;
     if (this.pendingCalibration && view.round !== this.pendingCalibration.round) this.pendingCalibration = null;
     const resumeAuto = this.deferAuto && !ctx.deferAuto;
     this.deferAuto = Boolean(ctx.deferAuto);
@@ -1499,6 +1515,9 @@ export class SimService {
     if (this.inflightId !== id) return;
     this.host.run({
       id, priority: this.opts.priority ?? 'high', snapshot: snap, seeds, seedOffset: this.inflightSeedOffset,
+      resetProgress: () => {
+        if (id === this.inflightId) this.emitState({ ...this.state, boss: undefined, limits: undefined, bossProgress: undefined, seeds });
+      },
       progress: bossProgress => {
         if (id === this.inflightId && !this.state.boss) this.emitState({ ...this.state, bossProgress });
       },
@@ -1580,7 +1599,7 @@ export class SimService {
     const pending = this.pendingCalibration;
     const ledger = this.calibrationLedger;
     const matchId = this.calibrationMatchId;
-    if (!pending || !ledger || !matchId || manual) return;
+    if (!pending || !ledger || !matchId || manual || result.providerId) return;
     if (doneSig !== pending.sig) return;
     if (!result.isSelf || result.isFutureWave || result.round !== pending.round || result.seat !== pending.seat) return;
     this.pendingCalibration = null;
