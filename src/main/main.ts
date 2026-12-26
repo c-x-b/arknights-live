@@ -26,6 +26,7 @@ import { findFfmpeg } from '../live/video';
 import { WindowGrabber } from '../live/windows';
 import { VideoRecorder } from '../live/video';
 import { watchWindow } from '../live/window-watch';
+import { CollapseHotkey } from './collapse-hotkey';
 import { OverlayController } from './overlay-window';
 import { pickAutoGameWindow, summarizeWindowDiagnostics } from './overlay-geometry';
 import type { GuideService } from './review-window';
@@ -634,7 +635,7 @@ function finishLive(): void {
 }
 
 /**
- * 统一互斥托管 5 个快捷键（F8 / F9 / F10 / ` / Escape）：
+ * 统一互斥托管快捷键（收起 / F8 / F9 / F10 / ` / Escape）：
  * - 提权抓包会话在线时：Electron 立即释放全部 globalShortcut 坑位，改由管理员态 ak-cap.exe
  *   纯事件驱动 RegisterHotKey 动态接管（游戏/悬浮前台才注册 F8/F9/F10/`，展开弹窗/解锁才注册 Esc，
  *   切回桌面立刻注销绝不吞键，且 100% 穿透管理员全屏游戏、零 GetAsyncKeyState 轮询）；
@@ -660,6 +661,10 @@ function safeUnregisterShortcut(accel: string): void {
   }
 }
 
+const collapseHotkey = new CollapseHotkey(safeRegisterShortcut, safeUnregisterShortcut, () => {
+  if (overlayController?.isForegroundActive()) overlayController.toggleCollapsed();
+});
+let lastCollapseShortcut = '';
 let hotkeyRetryTimer: NodeJS.Timeout | null = null;
 
 function clearHotkeyRetry(): void {
@@ -677,13 +682,20 @@ function syncManagedHotkeys(retryAttempt = 0): void {
   const hasElevated = Boolean(live && live.hasElevatedHotkeys());
   const useElevated = hasElevated && !inPreview;
 
+  const shortcut = overlayController?.getPreferences().collapseShortcut ?? '';
+  lastCollapseShortcut = shortcut;
+  const nativeCollapse = useElevated && live!.hasElevatedCollapse();
+  // 开发预览没有游戏窗口采样，切出应用时也要交还收起键。
+  const collapseActive = fgActive && !nativeCollapse && (!inPreview || Boolean(BrowserWindow.getFocusedWindow()));
+  let anyFailed = !collapseHotkey.sync(collapseActive ? shortcut : '');
+
   if (useElevated) {
     safeUnregisterShortcut('F8');
     safeUnregisterShortcut('F9');
     safeUnregisterShortcut('F10');
     safeUnregisterShortcut('`');
     safeUnregisterShortcut('Escape');
-    live!.setForegroundCapture?.(fgActive);
+    live!.setForegroundCapture?.(fgActive, shortcut);
     live!.setEscapeCapture?.(escActive);
     return;
   }
@@ -693,7 +705,6 @@ function syncManagedHotkeys(retryAttempt = 0): void {
     live!.setEscapeCapture?.(false);
   }
 
-  let anyFailed = false;
   if (
     !safeRegisterShortcut('F8', () => {
       if (overlayController?.isActive()) {
@@ -972,6 +983,7 @@ app.whenReady().then(() => {
       refreshTrayMenu();
     },
     onPreferencesChanged: (p) => {
+      if (lastCollapseShortcut !== p.collapseShortcut) syncManagedHotkeys();
       if (win && !win.isDestroyed()) win.webContents.send('overlay:prefs', p);
     },
     onF8Mark: () => {
@@ -1892,6 +1904,12 @@ app.whenReady().then(() => {
   // 初始化热键托管（离线态由 Electron globalShortcut 管理；监听中自动无缝交接给提权 ak-cap.exe RegisterHotKey）
   syncManagedHotkeys();
 
+  app.on('browser-window-blur', () => {
+    if (overlayController?.isPreviewMode()) collapseHotkey.sync('');
+  });
+  app.on('browser-window-focus', () => {
+    if (overlayController?.isPreviewMode()) syncManagedHotkeys();
+  });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
     else showMainWindow();

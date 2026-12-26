@@ -245,6 +245,14 @@ export function RailApp() {
         <AssistBalanceWidget state={state} disableTooltips={true} />
       </div>
 
+      <button
+        type="button"
+        class="rail-btn"
+        title="收起悬浮窗和侧栏，保留顶部恢复按钮"
+        onClick={() => void api?.setPreferences({ collapsed: true })}
+      >
+        收起悬浮窗{prefs.collapseShortcut && ` · ${prefs.collapseShortcut}`}
+      </button>
       <div class="rail-foot">{simRunning ? '推演计算中…' : 'F9 编辑 · ` 展开/收起'}</div>
     </div>
   );

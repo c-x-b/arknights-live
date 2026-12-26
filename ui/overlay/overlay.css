@@ -1392,7 +1392,33 @@ body,
   opacity: 1;
 }
 
-.ov-top-tab.is-muted {
+.ov-top-tab.ov-tab-controls {
+  padding: 0;
+  gap: 0;
+}
+
+.ov-tab-controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 7px 3px;
+  cursor: pointer;
+}
+
+.ov-tab-controls .ov-tab-collapse {
+  color: #cbd5e1;
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.ov-tab-controls button:hover {
+  color: #fff;
+}
+
+.ov-top-tab.is-muted:not(:hover) {
   opacity: 0.62;
   border-color: rgba(148, 163, 184, 0.42);
   color: #cbd5e1;
@@ -1455,6 +1481,7 @@ body,
 }
 
 .ov-top-edit-bar.is-edit {
+  min-width: max-content;
   width: 256px;
   box-sizing: border-box;
 }
@@ -1655,7 +1682,7 @@ body,
 
 .ov-top-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
 

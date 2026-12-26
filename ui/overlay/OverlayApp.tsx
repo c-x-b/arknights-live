@@ -111,6 +111,8 @@ export function OverlayApp() {
     twoCols: false,
   });
 
+  const widgetsHiddenRef = useRef(false);
+  const finishEditDragRef = useRef<(() => void) | null>(null);
   const hoverInteractiveRef = useRef(false);
   const topHoverRef = useRef(false);
   const topPinnedRef = useRef(false);
@@ -155,8 +157,8 @@ export function OverlayApp() {
 
   // 将前端全屏下拉栏开关态同步给主进程，以便仅在展开时动态捕获 Escape（平时绝不拦截游戏 Esc）
   useEffect(() => {
-    void api?.setDrawerOpen?.(topDrawerOpen && !status.unlocked);
-  }, [api, topDrawerOpen, status.unlocked]);
+    void api?.setDrawerOpen?.(topDrawerOpen && !status.unlocked && !status.widgetsHidden);
+  }, [api, topDrawerOpen, status.unlocked, status.widgetsHidden]);
 
   // 进入布局编辑 / 4 角校准时强制收起战况长抽屉；退回锁定态时抑制顶部悬停误弹并立即恢复穿透
   useEffect(() => {
@@ -215,6 +217,7 @@ export function OverlayApp() {
   }, [status.railVisible]);
 
   const dispatchBackquoteToggle = () => {
+    if (widgetsHiddenRef.current) return;
     const target = resolveBackquoteTarget(phaseRef.current);
     if (target === 'ban_pool') {
       setBanToggleSeq((n) => n + 1);
@@ -330,7 +333,23 @@ export function OverlayApp() {
         setLivePhase(payload.live?.phase ?? null);
       }),
       api.onSimState((s) => setSim(s)),
-      api.onStatus((st) => setStatus(st)),
+      api.onStatus((st) => {
+        if (!st.unlocked) finishEditDragRef.current?.();
+        if (widgetsHiddenRef.current !== st.widgetsHidden) {
+          widgetsHiddenRef.current = st.widgetsHidden;
+          // 先清空原窗口的悬停与浮层，再接收 F10 等主动展开消息。
+          clearTopTimers();
+          topPinnedRef.current = false;
+          topHoverRef.current = false;
+          hoveredDmgCardRef.current = false;
+          syncDirectHover(false);
+          setTopDrawerOpen(false);
+          setModalTab(null);
+          setHoveredEnemy(null);
+          setHoveredDmgSegId(null);
+        }
+        setStatus(st);
+      }),
       api.onPreferences((p) => {
         gotPrefsPush = true;
         setPrefs((prev) => (draggingOpacityRef.current ? { ...p, panelOpacity: prev.panelOpacity } : p));
@@ -501,6 +520,7 @@ export function OverlayApp() {
       }));
     };
     const onUp = () => {
+      finishEditDragRef.current = null;
       setDraggingId(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
@@ -509,6 +529,7 @@ export function OverlayApp() {
         return latest;
       });
     };
+    finishEditDragRef.current = onUp;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -593,6 +614,7 @@ export function OverlayApp() {
       applyWidgetScaleOverride(targetPhase, id, next, false);
     };
     const onUp = () => {
+      finishEditDragRef.current = null;
       setResizingId(null);
       setSnappedId(null);
       window.removeEventListener('mousemove', onMove);
@@ -602,6 +624,7 @@ export function OverlayApp() {
         return latest;
       });
     };
+    finishEditDragRef.current = onUp;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -771,7 +794,7 @@ export function OverlayApp() {
   };
 
   // 全屏或外侧窄侧栏未显示时，启用方案 B 顶隙隐藏拉片 → 下拉虚拟侧栏
-  const showFullscreenTopBar = !status.railVisible;
+  const showFullscreenTopBar = status.widgetsHidden || !status.railVisible;
 
   return (
     <div
@@ -802,8 +825,9 @@ export function OverlayApp() {
         />
       )}
 
+      {/* 整组隐藏可同时移除所有直点热区，保留 EnemyWidget 的战斗计时和展开状态。 */}
       {state && (
-        <>
+        <div class="ov-widgets" hidden={status.widgetsHidden}>
           <div
             class={wrapClass('sim')}
             style={anchorToPositionStyle(layout.sim.anchor)}
@@ -934,13 +958,19 @@ export function OverlayApp() {
               void api?.simRun({ force: true });
             }}
           />
-        </>
+        </div>
       )}
 
       {/* 全屏模式（或无外侧窄侧栏时）：方案 B 顶隙隐藏拉片 → 下拉虚拟侧栏（解锁/校准态自动切为贴顶单行条） */}
       {showFullscreenTopBar && (
         <FullscreenTopBar
           open={topDrawerOpen}
+          collapseShortcut={prefs.collapseShortcut}
+          onCollapseChange={(collapsed) => {
+            // 直点恢复后，鼠标仍在拉片上时不自动弹出控制栏。
+            suppressTopHoverRef.current = !collapsed;
+            void api?.setPreferences({ collapsed });
+          }}
           dimmed={draggingCalibCorner}
           listening={listening}
           livePhase={livePhase}
