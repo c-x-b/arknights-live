@@ -26,6 +26,7 @@ import { findFfmpeg } from '../live/video';
 import { WindowGrabber } from '../live/windows';
 import { VideoRecorder } from '../live/video';
 import { watchWindow } from '../live/window-watch';
+import { CollapseHotkey } from './collapse-hotkey';
 import { OverlayController } from './overlay-window';
 import { pickAutoGameWindow, summarizeWindowDiagnostics } from './overlay-geometry';
 import type { GuideService } from './review-window';
@@ -45,6 +46,10 @@ import { inspectAssetsHealth, resolveAppPaths, type AppPaths } from './paths';
 import { HEARTBEAT_MS, Responsiveness } from './responsiveness';
 import { createAppLogger, type AppLogger } from './logger';
 import { resolveBuildFeatures, type BuildFeatures } from './features';
+import { findCompanionVideo as findRecordCompanionVideo } from '../engine/record-media';
+import { DataLocation } from './data-location';
+import { registerDataLocation } from './data-location-ipc';
+import { registerRecordFavorites } from './record-favorites';
 import { collectRecordCleanupPlan, executeRecordFullDelete, formatBytes, isStrictlyInside } from './record-cleanup';
 
 import { CareerIndex, listCareerRecords, ReviewReader } from './career-index';
@@ -136,31 +141,6 @@ function readSimEngineMeta(): { source: 'builtin' | 'external' | 'none'; version
     if (typeof up.commitDate === 'string' && up.commitDate) date = up.commitDate.slice(0, 10);
   } catch { /* 外部完整仓库没有 UPSTREAM.json 属正常 */ }
   return { source: isBuiltin ? 'builtin' : 'external', version, commit, date };
-}
-
-function findRecordCompanionVideo(recordFile: string): string | null {
-  const dir = path.dirname(recordFile);
-  const base = path.basename(recordFile, path.extname(recordFile));
-  const m = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})/.exec(base);
-  const stamp = m ? m[1] : null;
-  const candidates = [
-    path.join(dir, `${base}.mp4`),
-    path.join(dir, `${base}.avi`),
-    path.join(dir, 'videos', `${base}.mp4`),
-    path.join(dir, 'videos', `${base}.avi`),
-    ...(stamp
-      ? [
-          path.join(dir, 'live', stamp, 'match.mp4'),
-          path.join(dir, 'live', stamp, 'match.avi'),
-        ]
-      : []),
-  ];
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) return p;
-    } catch { /* ignore */ }
-  }
-  return null;
 }
 
 let win: BrowserWindow | null = null;
@@ -660,7 +640,7 @@ function finishLive(): void {
 }
 
 /**
- * 统一互斥托管 5 个快捷键（F8 / F9 / F10 / ` / Escape）：
+ * 统一互斥托管快捷键（收起 / F8 / F9 / F10 / ` / Escape）：
  * - 提权抓包会话在线时：Electron 立即释放全部 globalShortcut 坑位，改由管理员态 ak-cap.exe
  *   纯事件驱动 RegisterHotKey 动态接管（游戏/悬浮前台才注册 F8/F9/F10/`，展开弹窗/解锁才注册 Esc，
  *   切回桌面立刻注销绝不吞键，且 100% 穿透管理员全屏游戏、零 GetAsyncKeyState 轮询）；
@@ -686,6 +666,10 @@ function safeUnregisterShortcut(accel: string): void {
   }
 }
 
+const collapseHotkey = new CollapseHotkey(safeRegisterShortcut, safeUnregisterShortcut, () => {
+  if (overlayController?.isForegroundActive()) overlayController.toggleCollapsed();
+});
+let lastCollapseShortcut = '';
 let hotkeyRetryTimer: NodeJS.Timeout | null = null;
 
 function clearHotkeyRetry(): void {
@@ -703,13 +687,20 @@ function syncManagedHotkeys(retryAttempt = 0): void {
   const hasElevated = Boolean(live && live.hasElevatedHotkeys());
   const useElevated = hasElevated && !inPreview;
 
+  const shortcut = overlayController?.getPreferences().collapseShortcut ?? '';
+  lastCollapseShortcut = shortcut;
+  const nativeCollapse = useElevated && live!.hasElevatedCollapse();
+  // 开发预览没有游戏窗口采样，切出应用时也要交还收起键。
+  const collapseActive = fgActive && !nativeCollapse && (!inPreview || Boolean(BrowserWindow.getFocusedWindow()));
+  let anyFailed = !collapseHotkey.sync(collapseActive ? shortcut : '');
+
   if (useElevated) {
     safeUnregisterShortcut('F8');
     safeUnregisterShortcut('F9');
     safeUnregisterShortcut('F10');
     safeUnregisterShortcut('`');
     safeUnregisterShortcut('Escape');
-    live!.setForegroundCapture?.(fgActive);
+    live!.setForegroundCapture?.(fgActive, shortcut);
     live!.setEscapeCapture?.(escActive);
     return;
   }
@@ -719,7 +710,6 @@ function syncManagedHotkeys(retryAttempt = 0): void {
     live!.setEscapeCapture?.(false);
   }
 
-  let anyFailed = false;
   if (
     !safeRegisterShortcut('F8', () => {
       if (overlayController?.isActive()) {
@@ -869,6 +859,9 @@ app.whenReady().then(() => {
     userDataDir: app.getPath('userData'),
     exeDir: process.execPath ? path.dirname(process.execPath) : undefined,
   });
+  const location = new DataLocation(appPaths, app.getPath('userData'), process.env);
+  const data = location.start();
+  appPaths = { ...appPaths, recordsDir: data.recordsDir, writableRoot: data.root };
   appLogger = createAppLogger(appPaths.logsDir);
   buildFeatures = resolveBuildFeatures({
     appRoot: appPaths.appRoot,
@@ -998,6 +991,7 @@ app.whenReady().then(() => {
       refreshTrayMenu();
     },
     onPreferencesChanged: (p) => {
+      if (lastCollapseShortcut !== p.collapseShortcut) syncManagedHotkeys();
       if (win && !win.isDestroyed()) win.webContents.send('overlay:prefs', p);
     },
     onF8Mark: () => {
@@ -1107,6 +1101,11 @@ app.whenReady().then(() => {
     },
   });
   ensureTray(appIcon);
+  registerDataLocation(ipcMain, dialog, location, () => !!live || forceQuit || applyingUpdate || isAutomatedShot, () => {
+    app.relaunch();
+    forceQuit = true;
+    app.quit();
+  });
   createWindow();
 
   const shotIdx = process.argv.indexOf('--shot');
@@ -1143,14 +1142,15 @@ app.whenReady().then(() => {
   let careerStore: import('./career-db').CareerStore | undefined;
   try {
     const { CareerStore } = require('./career-db') as typeof import('./career-db');
-    careerStore = new CareerStore(app.getPath('userData'), { migrateFiles: true });
+    careerStore = new CareerStore(data.careerDir, { migrateFiles: true, preserveLocalCaches: data.custom });
     app.on('will-quit', () => careerStore?.close());
   } catch (err) {
     appLogger.error('career', 'career.db unavailable', { message: String(err) });
   }
+  const favorites = registerRecordFavorites(ipcMain, appPaths.recordsDir, careerStore);
   ipcMain.handle('records:list', () => listCareerRecords(appPaths.recordsDir));
   ipcMain.handle('career:index', (_e, reset?: boolean) =>
-    careerIndex.scan(appPaths.recordsDir, appPaths.appRoot, app.getPath('userData'),
+    careerIndex.scan(appPaths.recordsDir, appPaths.appRoot, data.careerDir,
       (rows, done) => sendStudio('career:progress', { rows, done }), reset === true));
   ipcMain.handle('maps:get', (_e, levelId: unknown, stage: unknown) => loadTerrainMap(appPaths.assetsDir, levelId, stage));
   ipcMain.handle('maps:routes', () => loadRouteData(appPaths.appRoot));
@@ -1198,7 +1198,7 @@ app.whenReady().then(() => {
   });
 
   {
-    const reader = new ReviewReader(appPaths.appRoot, appPaths.recordsDir, appPaths.assetsDir, app.getPath('userData'));
+    const reader = new ReviewReader(appPaths.appRoot, appPaths.recordsDir, appPaths.assetsDir, data.careerDir);
     app.on('will-quit', () => reader.stop());
     ipcMain.handle('review:analyze', (_e, file: string) => {
       const target = typeof file === 'string' && file ? file : replay.loaded?.file;
@@ -1212,7 +1212,7 @@ app.whenReady().then(() => {
     });
     if (buildFeatures.devFeatures) {
       const { SklandClient: SklandClientCtor } = require('./skland') as typeof import('./skland');
-      const sklandClient: SklandClient = new SklandClientCtor(app.getPath('userData'), careerStore);
+      const sklandClient: SklandClient = new SklandClientCtor(app.getPath('userData'), careerStore, data.careerDir);
       ipcMain.handle('review:history-stats', (_e, file?: string) => {
         const target = typeof file === 'string' && file ? file : replay.loaded?.file;
         if (!target || !fs.existsSync(target)) throw new Error('找不到指定的对局记录');
@@ -1321,8 +1321,7 @@ app.whenReady().then(() => {
       return dirs.some(dir => dir && (!path.relative(dir, target) ||
         isStrictlyInside(target, dir) || isStrictlyInside(dir, target)));
     };
-    const canDelete = () => !path.relative(appPaths.recordsDir, path.dirname(file))
-      && file.toLowerCase().endsWith('.jsonl') && fs.existsSync(file) && !protectedPath(file);
+    const canDelete = () => !protectedPath(file) && favorites.canDelete(file);
     const handleDeletedRecord = () => {
       if (replay.loaded && !path.relative(replay.loaded.file, file)) {
         replay.clear();
@@ -1385,8 +1384,8 @@ app.whenReady().then(() => {
             .then(async ({ response }) => {
               if (response !== 0) return;
               try {
-                if (!canDelete()) throw new Error('记录不存在或正在监听中使用');
-                await shell.trashItem(file);
+                if (!canDelete()) throw new Error('已收藏、记录不存在或正在监听中使用');
+                await favorites.trash(file, target => shell.trashItem(target));
                 handleDeletedRecord();
               } catch (err) {
                 showDeleteError(err);
@@ -1399,7 +1398,13 @@ app.whenReady().then(() => {
         enabled: canDelete(),
         click: () => {
           if (!win || win.isDestroyed() || !canDelete()) return;
-          const plan = collectRecordCleanupPlan(file, appPaths.recordsDir);
+          let plan;
+          try {
+            plan = collectRecordCleanupPlan(file, appPaths.recordsDir, favorites.names());
+          } catch (err) {
+            showDeleteError(err);
+            return;
+          }
           const conflicts = () => plan.targets.some(target => protectedPath(target.path));
           if (conflicts()) {
             showDeleteError(new Error('该记录关联正在写入的抓包目录，请在停止监听后完全删除，或仅将记录移至回收站。'));
@@ -1431,8 +1436,9 @@ app.whenReady().then(() => {
               if (response !== 0) return;
               try {
                 // 确认对话框打开期间可能已开始另一局。
-                if (!canDelete() || conflicts()) throw new Error('记录不存在或关联目录正在监听中使用');
-                executeRecordFullDelete(plan);
+                if (!canDelete() || conflicts()) throw new Error('已收藏、记录不存在或关联目录正在监听中使用');
+                const result = executeRecordFullDelete(plan, favorites.names());
+                if (!result.deletedCount || fs.existsSync(file)) throw new Error('记录受保护，清理已取消');
                 handleDeletedRecord();
               } catch (err) {
                 showDeleteError(err);
@@ -1959,6 +1965,12 @@ app.whenReady().then(() => {
   // 初始化热键托管（离线态由 Electron globalShortcut 管理；监听中自动无缝交接给提权 ak-cap.exe RegisterHotKey）
   syncManagedHotkeys();
 
+  app.on('browser-window-blur', () => {
+    if (overlayController?.isPreviewMode()) collapseHotkey.sync('');
+  });
+  app.on('browser-window-focus', () => {
+    if (overlayController?.isPreviewMode()) syncManagedHotkeys();
+  });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
     else showMainWindow();

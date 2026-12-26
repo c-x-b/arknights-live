@@ -54,15 +54,13 @@ export interface AppPaths {
 
 /**
  * 解析独立的用户插件目录（与 resources/app-manifest.json 增量更新彻底解耦）。
- * 优先级：AK_PLUGINS_DIR > AK_DATA_DIR/plugins > userDataDir/plugins。
- * 封装为独立 helper，便于后续与 REQ-035 自定义本地数据目录解耦。
+ * 优先级：AK_PLUGINS_DIR > userDataDir/plugins。
+ * AK_DATA_DIR 与可迁移的对局数据不参与解析。
  */
 export function getPluginsDir(userDataDir: string, env: NodeJS.ProcessEnv = process.env): string {
   const envPluginsDir = trimEnv(env, 'AK_PLUGINS_DIR');
   if (envPluginsDir) return path.resolve(envPluginsDir);
-  const envDataDir = trimEnv(env, 'AK_DATA_DIR');
-  const base = envDataDir ? path.resolve(envDataDir) : path.resolve(userDataDir);
-  return path.join(base, 'plugins');
+  return path.resolve(userDataDir, 'plugins');
 }
 
 function trimEnv(env: NodeJS.ProcessEnv, key: string): string {
@@ -231,4 +229,11 @@ export function inspectAssetsHealth(assetsDir: string): AssetsHealth {
     careerBanners,
     missingDirs,
   };
+}
+
+/** 可迁移的本地对局数据。日志、更新、插件和凭证继续使用各自的原路径。 */
+export function localDataPaths(defaults: Pick<AppPaths, 'recordsDir' | 'writableRoot'>, userData: string, root?: string) {
+  return root
+    ? { root, recordsDir: path.join(root, 'records'), careerDir: root }
+    : { root: defaults.writableRoot, recordsDir: defaults.recordsDir, careerDir: userData };
 }

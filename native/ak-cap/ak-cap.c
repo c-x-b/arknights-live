@@ -310,6 +310,7 @@ typedef struct {
     const char *loopback_kind; /* "npcap" | "raw" | "off" | "primary" */
     char local_proxy[64];      /* e.g. "127.0.0.1:1111" when detected */
     bool etw_warmup;
+    bool collapse_hotkey;
     char etw_stats[2048];       /* aggregate counters only */
 } cap_runtime_t;
 
@@ -382,6 +383,7 @@ static void rt_write_status(const cap_runtime_t *rt, const char *status, const c
     write_json_escaped(fp, status ? status : "unknown");
     fputs(",\"detail\":", fp);
     write_json_escaped(fp, detail ? detail : "");
+    if (rt->collapse_hotkey) fputs(",\"collapseHotkey\":true", fp);
     fputs(",\"pcap\":", fp);
     if (rt->pcap_u8 && rt->pcap_u8[0]) write_json_escaped(fp, rt->pcap_u8);
     else fputs("null", fp);
@@ -546,7 +548,8 @@ static int cmd_net_info(void) {
 /* -------------------- Native Elevated Hotkey Bridge (Event-Driven RegisterHotKey) -------------------- */
 
 enum {
-    AK_HK_COUNT = 5,
+    AK_HK_COLLAPSE = 5,
+    AK_HK_COUNT = 6,
     AK_HK_ID_BASE = 0x414B
 };
 
@@ -560,12 +563,16 @@ typedef struct {
     bool logged_conflict[AK_HK_COUNT];
     ULONGLONG retry_after[AK_HK_COUNT];
     ULONGLONG last_poll_tick;
+    FILETIME fg_modified;
+    ULONGLONG fg_check_after;
+    UINT collapse_binding;
 } ak_hotkeys_t;
 
 /* 0..3: F8 / F9 / F10 / ` (registered only while game/overlay is foreground via fg-active.flag)
- * 4:    Escape (registered only while overlay modal/drawer/unlock is open via esc-capture.flag) */
-static const int AK_VKEYS[AK_HK_COUNT] = { 0x77, 0x78, 0x79, 0xC0, 0x1B };
-static const char *AK_VKEY_NAMES[AK_HK_COUNT] = { "F8", "F9", "F10", "`", "Escape" };
+ * 4:    Escape (registered only while overlay modal/drawer/unlock is open via esc-capture.flag)
+ * 5:    Collapse (optional chord stored in fg-active.flag; never registered in the background) */
+static const int AK_VKEYS[AK_HK_COUNT] = { 0x77, 0x78, 0x79, 0xC0, 0x1B, 0 };
+static const char *AK_VKEY_NAMES[AK_HK_COUNT] = { "F8", "F9", "F10", "`", "Escape", "Collapse" };
 
 static int64_t utc_epoch_ms(void) {
     FILETIME ft;
@@ -597,7 +604,9 @@ static void hotkeys_sync_key(ak_hotkeys_t *hk, int idx, bool want, ULONGLONG now
         if (hk->retry_after[idx] > 0 && now_tick < hk->retry_after[idx]) {
             return;
         }
-        if (RegisterHotKey(NULL, AK_HK_ID_BASE + idx, MOD_NOREPEAT, (UINT)AK_VKEYS[idx])) {
+        const UINT mods = idx == AK_HK_COLLAPSE ? hk->collapse_binding / 100 : 0;
+        const UINT vk = idx == AK_HK_COLLAPSE ? VK_F1 + hk->collapse_binding % 100 - 1 : (UINT)AK_VKEYS[idx];
+        if (RegisterHotKey(NULL, AK_HK_ID_BASE + idx, MOD_NOREPEAT | mods, vk)) {
             hk->registered[idx] = true;
             hk->retry_after[idx] = 0;
             hk->logged_conflict[idx] = false;
@@ -620,42 +629,86 @@ static void hotkeys_sync_key(ak_hotkeys_t *hk, int idx, bool want, ULONGLONG now
     }
 }
 
+/* Old foreground flags contain "1\n". The optional second line is a Win32
+ * modifier mask digit plus a two-digit F-key index. Recheck the whitelist
+ * here since the flag comes from the non-elevated process. */
+static UINT foreground_binding(ak_hotkeys_t *hk, bool *active) {
+    WIN32_FILE_ATTRIBUTE_DATA file;
+    *active = hk->fg_flag_w && GetFileAttributesExW(hk->fg_flag_w, GetFileExInfoStandard, &file)
+        && !(file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    if (!*active || file.nFileSizeHigh || file.nFileSizeLow != 6) {
+        hk->fg_check_after = 0;
+        return 0;
+    }
+    /* Also refresh on coarse-timestamp volumes where two edits may have the same mtime. */
+    if (hk->last_poll_tick < hk->fg_check_after && CompareFileTime(&hk->fg_modified, &file.ftLastWriteTime) == 0)
+        return hk->collapse_binding;
+    hk->fg_check_after = 0;
+
+    HANDLE f = CreateFileW(hk->fg_flag_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    char text[6];
+    DWORD n = 0;
+    bool ok = ReadFile(f, text, sizeof(text), &n, NULL) && n == sizeof(text);
+    CloseHandle(f);
+    if (!ok || text[0] != '1' || text[1] != '\n' || text[5] != '\n'
+        || text[2] < '0' || text[2] > '7' || text[3] < '0' || text[3] > '1'
+        || text[4] < '0' || text[4] > '9') return 0;
+
+    hk->fg_modified = file.ftLastWriteTime;
+    hk->fg_check_after = hk->last_poll_tick + 500ULL;
+    UINT mods = text[2] - '0';
+    UINT key = (text[3] - '0') * 10 + (text[4] - '0');
+    if (!key || (key > 7 && key != 11) || (key == 4 && (mods & (MOD_ALT | MOD_CONTROL)))) return 0;
+    return mods * 100 + key;
+}
+
 static void hotkeys_poll(ak_hotkeys_t *hk, ULONGLONG now_tick) {
     if (!hk || !hk->enabled) return;
     if (hk->last_poll_tick > 0 && (now_tick - hk->last_poll_tick) < 20ULL) return;
     hk->last_poll_tick = now_tick;
 
-    bool want_fg = hk->fg_flag_w && file_exists_w(hk->fg_flag_w);
+    bool want_fg;
+    UINT binding = foreground_binding(hk, &want_fg);
+    if (binding != hk->collapse_binding) {
+        hotkeys_sync_key(hk, AK_HK_COLLAPSE, false, now_tick);
+        hk->collapse_binding = binding;
+    }
+    hotkeys_sync_key(hk, AK_HK_COLLAPSE, binding != 0, now_tick);
     bool want_esc = hk->esc_flag_w && file_exists_w(hk->esc_flag_w);
     for (int i = 0; i < 4; i++) {
         hotkeys_sync_key(hk, i, want_fg, now_tick);
     }
     hotkeys_sync_key(hk, 4, want_esc, now_tick);
 
-    bool fired[AK_HK_COUNT] = { false, false, false, false, false };
+    bool fired[AK_HK_COUNT] = { false };
     bool any_fired = false;
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_HOTKEY) {
             int idx = (int)msg.wParam - AK_HK_ID_BASE;
-            if (idx >= 0 && idx < AK_HK_COUNT && (idx < 4 ? want_fg : want_esc)) {
-                fired[idx] = true;
-                any_fired = true;
-            }
+            if (idx < 0 || idx >= AK_HK_COUNT || !hk->registered[idx]) continue;
+            /* WM_HOTKEY for the previous binding can remain queued after UnregisterHotKey. */
+            if (idx == AK_HK_COLLAPSE && (HIWORD(msg.lParam) != VK_F1 + binding % 100 - 1
+                || (LOWORD(msg.lParam) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) != binding / 100)) continue;
+            fired[idx] = true;
+            any_fired = true;
         }
     }
     if (!any_fired) return;
 
     uint64_t fg = (uint64_t)(uintptr_t)GetForegroundWindow();
     int64_t now_ms = utc_epoch_ms();
-    char buf[512];
+    char buf[96 * AK_HK_COUNT];
     size_t used = 0;
 
     for (int i = 0; i < AK_HK_COUNT; i++) {
         if (fired[i] && used + 96 < sizeof(buf)) {
             int n = snprintf(buf + used, sizeof(buf) - used,
-                             "{\"k\":\"%s\",\"fg\":\"%llu\",\"t\":%lld}\n",
-                             AK_VKEY_NAMES[i], (unsigned long long)fg, (long long)now_ms);
+                             "{\"k\":\"%s\",\"fg\":\"%llu\",\"t\":%lld,\"binding\":%u}\n",
+                             AK_VKEY_NAMES[i], (unsigned long long)fg, (long long)now_ms,
+                             i == AK_HK_COLLAPSE ? binding : 0U);
             if (n > 0 && (size_t)n < sizeof(buf) - used) used += (size_t)n;
         }
     }
@@ -2567,6 +2620,7 @@ static int run_etw_capture(
 
     ak_hotkeys_t hotkeys;
     hotkeys_init(&hotkeys, hotkey_file_u8, fg_flag_u8, esc_flag_u8, rt);
+    rt->collapse_hotkey = hotkeys.enabled && hotkeys.fg_flag_w;
 
     char run_detail[224];
     snprintf(run_detail, sizeof(run_detail), "ak-cap pid=%lu (backend=etw, linktype=%u, ifIndex=%u, loopback=%s)",
@@ -3020,6 +3074,7 @@ static int run_npcap_capture(
 
     ak_hotkeys_t hotkeys;
     hotkeys_init(&hotkeys, hotkey_file_u8, fg_flag_u8, esc_flag_u8, rt);
+    rt->collapse_hotkey = hotkeys.enabled && hotkeys.fg_flag_w;
 
     char run_detail[224];
     snprintf(run_detail, sizeof(run_detail), "ak-cap pid=%lu (backend=npcap, linktype=%u, promisc=%d, loopback=%s)",

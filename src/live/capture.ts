@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { TextDecoder } from 'node:util';
 import { DEFAULT_BATTLE_PORTS_SPEC } from '../engine/net';
+import { normalizeCollapseShortcut } from '../engine/collapse-shortcut';
 
 export type CaptureBackend = 'auto' | 'npcap' | 'etw';
 
@@ -48,6 +49,7 @@ export interface CaptureStatus {
   localProxy?: string | null;
   etwStats?: string;
   etwWarmup?: boolean;
+  collapseHotkey?: boolean;
 }
 
 const VIRTUAL_RE =
@@ -576,17 +578,25 @@ export class LiveCapture {
     return path.join(this.opts.dir, 'esc-capture.flag');
   }
 
-  setForegroundCapture(active: boolean): void {
+  /** fg-active.flag 首行保持旧协议，第二行是三位十进制（Win32 MOD_* 掩码 + 两位 F 键序号）。
+   * 返回当前绑定编号，让会话过滤切换前排队的按键。禁用收起仍保留原有前台快捷键。 */
+  setForegroundCapture(active: boolean, accelerator = 'F7'): number {
     try {
       if (active) {
         fs.mkdirSync(this.opts.dir, { recursive: true });
-        fs.writeFileSync(this.fgFlagFile, '1\n', 'utf8');
+        const key = normalizeCollapseShortcut(accelerator);
+        const modifiers = (key?.includes('Alt+') ? 1 : 0) | (key?.includes('Ctrl+') ? 2 : 0) | (key?.includes('Shift+') ? 4 : 0);
+        const binding = key ? modifiers * 100 + Number(key.slice(key.lastIndexOf('F') + 1)) : 0;
+        const flag = binding ? '1\n' + String(binding).padStart(3, '0') + '\n' : '1\n';
+        fs.writeFileSync(this.fgFlagFile, flag, 'utf8');
+        return binding;
       } else {
         fs.rmSync(this.fgFlagFile, { force: true });
       }
     } catch {
       /* 目录已清理或瞬时冲突时忽略 */
     }
+    return 0;
   }
 
   setEscapeCapture(active: boolean): void {
@@ -759,6 +769,7 @@ export class LiveCapture {
         updatedAt: j.updatedAt ?? null,
         ...(lb ? { loopback: lb } : {}),
         ...(localProxy ? { localProxy } : {}),
+        ...(j.collapseHotkey === true ? { collapseHotkey: true } : {}),
         ...(j.etwWarmup === true ? { etwWarmup: true } : {}),
         ...(typeof j.etwStats === 'string' && j.etwStats ? { etwStats: j.etwStats.slice(0, 2048) } : {}),
       };

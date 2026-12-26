@@ -205,7 +205,7 @@ test('paths: pluginsDir 位于 userData 并与 resources/app-manifest.json 彻�
   );
   assert.equal(
     getPluginsDir('C:/Users/doc/AppData/Roaming/arknights-live', { AK_DATA_DIR: 'E:/AkData' }),
-    path.resolve('E:/AkData/plugins'),
+    packaged.pluginsDir,
   );
 });
 

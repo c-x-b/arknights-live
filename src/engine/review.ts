@@ -26,6 +26,7 @@ import {
 } from './engine';
 import { listRecords, readRecord, type MatchRecord } from './record';
 import { resolveChessData } from './version';
+import { checkPathUnder, findCompanionVideo } from './record-media';
 
 export interface ReviewEvent {
   id: string;
@@ -399,39 +400,13 @@ function extractStampPrefix(name: string): string | null {
   return m ? m[1] : null;
 }
 
-function findCompanionVideo(recordFile: string): string | null {
-  const dir = path.dirname(recordFile);
-  const base = path.basename(recordFile, path.extname(recordFile));
-  const stamp = extractStampPrefix(base);
-  const candidates = [
-    path.join(dir, `${base}.mp4`),
-    path.join(dir, `${base}.avi`),
-    path.join(dir, 'videos', `${base}.mp4`),
-    path.join(dir, 'videos', `${base}.avi`),
-    ...(stamp
-      ? [
-          path.join(dir, 'live', stamp, 'match.mp4'),
-          path.join(dir, 'live', stamp, 'match.avi'),
-        ]
-      : []),
-  ];
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) return p;
-    } catch {
-      /* ignore */
-    }
-  }
-  return null;
-}
-
 function loadMarkers(recordFile: string): Array<{ at: number; note: string }> {
   const dir = path.dirname(recordFile);
   const base = path.basename(recordFile, path.extname(recordFile));
   const markerPath = path.join(dir, 'markers', `${base}.jsonl`);
-  if (!fs.existsSync(markerPath)) return [];
   const out: Array<{ at: number; note: string }> = [];
   try {
+    if (!checkPathUnder(dir, fs.realpathSync.native(dir))(markerPath)) return [];
     for (const line of fs.readFileSync(markerPath, 'utf8').split('\n')) {
       if (!line.trim()) continue;
       try {

@@ -188,3 +188,5 @@ npm run sim:boss -- --all-sources
 - **[MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)**、[ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource)、[PRTS Wiki](https://prts.wiki)、[Tunlab](https://tunlab.cn)：提供社区整理的图标与地图底图参考
 
 本项目源代码与内置推演核心按 **[GNU General Public License v3.0 or later](./LICENSE)** 协议开源；`assets/` 与 `data/` 目录下的第三方游戏美术、社区地图底图与静态游戏数据**不适用** GPL-3.0 许可，其版权归属与权利人移除声明详见 **[ASSETS.md](./ASSETS.md)**。
+
+副机可按 [正式版归档与全渠道分发说明](RELEASE_RELAY.md) 从 GitHub Release 补发，或按需启用中继和夸克保活。

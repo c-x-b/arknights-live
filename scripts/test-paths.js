@@ -107,7 +107,7 @@ const { getPluginsDir, inspectAssetsHealth, resolveAppPaths } = require('../dist
   assert.equal(p.exportsDir, path.resolve('E:/MyData/exports'));
   assert.equal(p.logsDir, path.resolve('E:/MyData/logs'));
   assert.equal(p.updatesDir, path.resolve('E:/MyData/updates'));
-  assert.equal(p.pluginsDir, path.resolve('E:/MyData/plugins'));
+  assert.equal(p.pluginsDir, path.resolve('C:/Users/demo/AppData/Roaming/arknights-live/plugins'));
   assert.equal(
     getPluginsDir('C:/Users/demo/AppData/Roaming/arknights-live', {
       AK_DATA_DIR: 'E:/MyData',

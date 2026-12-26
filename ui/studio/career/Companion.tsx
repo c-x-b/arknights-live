@@ -6,6 +6,8 @@ import type { SimPreferences } from '../../../src/main/sim-service';
 import type { UpdateState } from '../../../src/main/updater';
 import type { VideoPreferences, VideoPresetId } from '../../../src/live/video-prefs';
 import type { AppInfo, CaptureBackend, LiveWindowsResult, NicItem } from '../types';
+import { CollapseShortcut } from './CollapseShortcut';
+import { DataDirectory } from './DataDirectory';
 import { resolveUpdateNotesMarkdown } from '../components/UpdateNotesModal';
 import { PluginManagerSection } from '../settings/PluginManagerSection';
 
@@ -444,6 +446,14 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
             </button>
           )}
         </div>
+        <Row title="收起悬浮窗" hint="仅保留顶部恢复按钮，监听、录包和对局跟踪继续运行">
+          <Toggle label="收起悬浮窗" checked={overlayPrefs?.collapsed ?? false}
+            change={(collapsed) => onOverlayPrefsPatch({ collapsed })} />
+        </Row>
+        <Row title="收起 / 恢复全局快捷键" hint="默认 F7。快捷键被占用时，可点顶部按钮恢复或更换组合">
+          <CollapseShortcut value={overlayPrefs?.collapseShortcut}
+            change={(collapseShortcut) => onOverlayPrefsPatch({ collapseShortcut })} />
+        </Row>
         <Row title="窗口化外侧栏" hint="游戏窗口旁显示对局信息，全屏时使用顶栏">
           <Toggle
             label="窗口化外侧栏"
@@ -659,6 +669,7 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
             重建统计
           </button>
         </Row>
+        <DataDirectory listening={props.listening} />
         <Row title="本地文件" hint="查看对局记录、程序文件与运行日志">
           <button class="btn-ghost" onClick={props.onOpenDataDir}>
             数据目录 ↗

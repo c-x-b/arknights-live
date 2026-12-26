@@ -58,7 +58,7 @@ const electron = {
   screen: { getPrimaryDisplay: () => display, getDisplayMatching: () => display },
   globalShortcut: {
     register: (key, fn) => shortcuts.set(key, fn), isRegistered: key => shortcuts.has(key),
-    unregisterAll: () => shortcuts.clear(),
+    unregister: key => shortcuts.delete(key), unregisterAll: () => shortcuts.clear(),
   },
   Menu: { buildFromTemplate: items => ({ popup: () => { menu = items; } }) },
   nativeImage: { createEmpty: () => ({}) },
@@ -94,7 +94,9 @@ class Session extends EventEmitter {
     this.emit('finished', this.current);
     return this.current;
   }
-  hasElevatedHotkeys() { return false; }
+  hasElevatedHotkeys() { return this.elevated; }
+  hasElevatedCollapse() { return this.nativeCollapse; }
+  setForegroundCapture(active, key) { this.binding = active ? key : ''; }
   captureLogFile() { return null; }
   begin(batch) {
     this.current = { ...this.current, phase: 'playing', dir: matchDir, frames: 0 };
@@ -112,7 +114,7 @@ windows.OverlayController = class extends windows.OverlayController {
   constructor(options) {
     super(options);
     overlay = this;
-    const sink = { isDestroyed: () => false, webContents: {
+    const sink = { isVisible: () => false, setIgnoreMouseEvents() {}, isDestroyed: () => false, webContents: {
       send: (name, payload) => output.push({ name, payload }),
     } };
     this.overlayWin = this.railWin = sink;
@@ -165,6 +167,9 @@ try {
   assert.ok(batch.length);
   require('../dist/main/main.js');
   await sleep(0);
+  // Electron 日志处理器会吞掉 Node 未捕获的断言异常，测试必须以非零退出。
+  process.removeAllListeners('uncaughtException');
+  process.removeAllListeners('unhandledRejection');
   invoke('ui:ready');
   invoke('studio:mode:set', 'replay');
   invoke('record:open', a);
@@ -180,6 +185,24 @@ try {
   assert.equal(frame().state.round, 5);
   console.log('[PASS 1] offline preview / replace both caches before start / retain replay');
 
+  assert.ok(!shortcuts.has('F7'));
+  overlay.setFgActive(true);
+  shortcuts.get('F7')();
+  assert.equal(overlay.getStatus().widgetsHidden, true);
+  invoke('overlay:prefs:set', { collapseShortcut: 'Ctrl+F2' });
+  assert.ok(!shortcuts.has('F7') && shortcuts.has('Ctrl+F2'));
+  session.elevated = true;
+  session.emit('status', session.current);
+  assert.ok(shortcuts.has('Ctrl+F2') && !shortcuts.has('F9'), '旧版桥回退到 Electron');
+  session.nativeCollapse = true;
+  session.emit('status', session.current);
+  assert.equal(session.binding, 'Ctrl+F2');
+  assert.ok(!shortcuts.has('Ctrl+F2'), '提权桥独占');
+  overlay.setFgActive(false);
+  assert.equal(session.binding, '');
+  session.elevated = false;
+  session.emit('status', session.current);
+  assert.ok(!shortcuts.has('Ctrl+F2'), '退出前台立即释放');
   const before = output.length;
   invoke('record:open', b);
   assert.equal(frame().activeRecordFile, b);
@@ -206,7 +229,7 @@ try {
   session.begin(batch);
   assert.equal(frame(), playing);
   assert.equal(frame().playing, true);
-  assert.deepEqual(last('live:status').liveMeta, { phase: 'playing', round: 2, frames: batch.length });
+  assert.deepEqual(last('live:status').liveMeta, { phase: 'playing', captureWarning: undefined, round: 2, frames: batch.length });
   await sleep(145);
   invoke('replay:pause');
   assert.ok(frame().progress.t > t);
@@ -263,6 +286,8 @@ try {
   assert.ok(frame().reset && frame().progress.t >= position);
   assert.equal(frame().history.filter(s => s.kind === 'mark').length, 1);
   assert.equal(last('sim:state').result.origin, 'low');
+  assert.equal(overlay.getStatus().widgetsHidden, true, '收起期间实时跟踪、回放和打点继续工作');
+  invoke('overlay:prefs:set', { collapsed: false });
   console.log('[PASS 4] F8 / UI marker paths / separate histories / pause and restore');
 
   const savedView = frame();
@@ -291,6 +316,16 @@ try {
     assert.ok(fs.existsSync(linked) && fs.existsSync(pcap));
   }
   assert.equal(item(liveMarks, '移至回收站').enabled, false);
+  assert.deepEqual(invoke('records:favorites'), []);
+  assert.throws(() => invoke('records:favorite:set', liveMarks, true));
+  assert.throws(() => invoke('records:favorite:set', b, 'false'));
+  item(b, '完全删除').click();
+  assert.equal(invoke('records:favorite:set', b, true), true);
+  await sleep(0);
+  assert.ok(fs.existsSync(b), '确认框弹出后收藏也应受保护');
+  assert.deepEqual(invoke('records:favorites'), [b]);
+  for (const label of ['完全删除', '移至回收站']) assert.equal(item(b, label).enabled, false);
+  assert.equal(invoke('records:favorite:set', b, false), false);
   item(b, '完全删除').click();
   await sleep(0);
   assert.ok(!fs.existsSync(b));

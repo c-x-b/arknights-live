@@ -75,6 +75,11 @@ const yellow = {
   ...red, uid: 8, name: '乙', skill: '普攻', peak: 299999, count: 0, loss: 0, approximate: true,
 };
 const limits = [red, yellow];
+const combined = render({ limits }, {}, { hasR14Recap: true, onOpenR14Recap: () => clicked++ });
+const actions = combined.filter(n => n.props?.['data-direct-click'] || n.props?.['data-interactive-surface']);
+assert.deepEqual(actions.map(n => n.props.children), ['R14 战报', '翻页 ↓'], '战报与限伤并存时仅允许两处直点');
+actions[0].props.onClick();
+assert.equal(clicked, 2);
 const warning = render({ status: 'running', boss: undefined, limits });
 const message = text(warning);
 for (const fragment of ['正在推演', '触限 1 项', '逼近 1 项', '已触限 · 甲 S2 · 峰值 345,000',

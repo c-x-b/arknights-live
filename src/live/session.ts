@@ -143,6 +143,8 @@ export class LiveSession extends EventEmitter {
   private hotkeyOffset = 0;
   private hotkeyPartial = '';
   private captureHotkeysReady = false;
+  private captureCollapseReady = false;
+  private collapseBinding = 0;
   private tail: PcapngTail | null = null;
   private flows = new FlowTracker(DEFAULT_BATTLE_PORTS);
   private roomFlows: FlowTracker | null = new FlowTracker(DEFAULT_ROOM_PORTS);
@@ -421,6 +423,8 @@ export class LiveSession extends EventEmitter {
     this.lifecycle = new BattleLifecycleDetector(opts.lifecycle);
     const elevated = typeof checkProcessElevated === 'function' ? await checkProcessElevated(builtinExe) : false;
     this.captureHotkeysReady = false;
+    this.captureCollapseReady = false;
+    this.collapseBinding = 0;
     this.capture = new LiveCapture({
       dir: this.captureDir,
       tag: this.tag,
@@ -477,6 +481,7 @@ export class LiveSession extends EventEmitter {
         }
       });
       runningDetail = runningSt.detail || '';
+      this.captureCollapseReady = runningSt.collapseHotkey === true;
       this.detectedLoopbackKind = runningSt.loopback ?? null;
       this.detectedLocalProxy = runningSt.localProxy ?? null;
       const actualBackend = /backend=etw\b/i.test(runningDetail)
@@ -535,10 +540,17 @@ export class LiveSession extends EventEmitter {
     return Boolean(this.capture && this.captureHotkeysReady && typeof this.capture.setEscapeCapture === 'function');
   }
 
-  /** 通知提权热键桥动态注册/注销前台热键 F8/F9/F10/`（仅游戏或悬浮层在前台时开启，切回桌面立刻释放）。 */
-  setForegroundCapture(active: boolean): void {
+  /** 旧版 ak-cap 和 dumpcap 回退脚本由 Electron 单独托管收起键。 */
+  hasElevatedCollapse(): boolean {
+    return this.hasElevatedHotkeys() && this.captureCollapseReady;
+  }
+
+  /** 仅游戏或悬浮层在前台时注册，失焦、进入预览或停止时释放。 */
+  setForegroundCapture(active: boolean, accelerator = 'F7'): void {
     if (!this.capture || typeof this.capture.setForegroundCapture !== 'function') return;
-    this.capture.setForegroundCapture(Boolean(active) && !this.stopping);
+    this.collapseBinding = this.capture.setForegroundCapture(
+      Boolean(active) && !this.stopping, this.hasElevatedCollapse() ? accelerator : '',
+    );
   }
 
   /** 通知提权热键桥动态注册/注销 Escape（仅在悬浮层展开下拉栏/弹窗/解锁态时开启）。 */
@@ -576,7 +588,8 @@ export class LiveSession extends EventEmitter {
         const line = raw.trim();
         if (!line) continue;
         try {
-          const ev = JSON.parse(line) as { k?: string; fg?: string; t?: number };
+          const ev = JSON.parse(line) as { k?: string; fg?: string; t?: number; binding?: number };
+          if (ev.k === 'Collapse' && (!this.collapseBinding || ev.binding !== this.collapseBinding)) continue;
           if (typeof ev.k === 'string' && ev.k) {
             this.emit('hotkey', {
               key: ev.k,
