@@ -67,8 +67,12 @@ const electron = {
     assert.equal(path.dirname(file), records);
     trashed = file; // 只验证传给系统回收站的路径，不操作系统回收站。
   } },
+  protocol: {
+    registerSchemesAsPrivileged() {},
+    handle() {},
+  },
 };
-require.cache[require.resolve('electron')] = { exports: electron };
+require.cache[require.resolve('electron')] = { id: require.resolve('electron'), exports: electron, loaded: true };
 
 let nextStartError = null;
 class Session extends EventEmitter {
