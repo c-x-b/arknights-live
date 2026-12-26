@@ -46,6 +46,9 @@ import { inspectAssetsHealth, resolveAppPaths, type AppPaths } from './paths';
 import { HEARTBEAT_MS, Responsiveness } from './responsiveness';
 import { createAppLogger, type AppLogger } from './logger';
 import { resolveBuildFeatures, type BuildFeatures } from './features';
+import { findCompanionVideo as findRecordCompanionVideo } from '../engine/record-media';
+import { DataLocation } from './data-location';
+import { registerDataLocation } from './data-location-ipc';
 import { registerRecordFavorites } from './record-favorites';
 import { collectRecordCleanupPlan, executeRecordFullDelete, formatBytes, isStrictlyInside } from './record-cleanup';
 
@@ -126,31 +129,6 @@ function readSimEngineMeta(): { source: 'builtin' | 'external' | 'none'; version
     if (typeof up.commitDate === 'string' && up.commitDate) date = up.commitDate.slice(0, 10);
   } catch { /* 外部完整仓库没有 UPSTREAM.json 属正常 */ }
   return { source: isBuiltin ? 'builtin' : 'external', version, commit, date };
-}
-
-function findRecordCompanionVideo(recordFile: string): string | null {
-  const dir = path.dirname(recordFile);
-  const base = path.basename(recordFile, path.extname(recordFile));
-  const m = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})/.exec(base);
-  const stamp = m ? m[1] : null;
-  const candidates = [
-    path.join(dir, `${base}.mp4`),
-    path.join(dir, `${base}.avi`),
-    path.join(dir, 'videos', `${base}.mp4`),
-    path.join(dir, 'videos', `${base}.avi`),
-    ...(stamp
-      ? [
-          path.join(dir, 'live', stamp, 'match.mp4'),
-          path.join(dir, 'live', stamp, 'match.avi'),
-        ]
-      : []),
-  ];
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) return p;
-    } catch { /* ignore */ }
-  }
-  return null;
 }
 
 let win: BrowserWindow | null = null;
@@ -855,6 +833,9 @@ app.whenReady().then(() => {
     userDataDir: app.getPath('userData'),
     exeDir: process.execPath ? path.dirname(process.execPath) : undefined,
   });
+  const location = new DataLocation(appPaths, app.getPath('userData'), process.env);
+  const data = location.start();
+  appPaths = { ...appPaths, recordsDir: data.recordsDir, writableRoot: data.root };
   appLogger = createAppLogger(appPaths.logsDir);
   buildFeatures = resolveBuildFeatures({
     appRoot: appPaths.appRoot,
@@ -1057,6 +1038,11 @@ app.whenReady().then(() => {
     });
   }
   ensureTray(appIcon);
+  registerDataLocation(ipcMain, dialog, location, () => !!live || forceQuit || applyingUpdate || isAutomatedShot, () => {
+    app.relaunch();
+    forceQuit = true;
+    app.quit();
+  });
   createWindow();
 
   const shotIdx = process.argv.indexOf('--shot');
@@ -1093,7 +1079,7 @@ app.whenReady().then(() => {
   let careerStore: import('./career-db').CareerStore | undefined;
   try {
     const { CareerStore } = require('./career-db') as typeof import('./career-db');
-    careerStore = new CareerStore(app.getPath('userData'), { migrateFiles: true });
+    careerStore = new CareerStore(data.careerDir, { migrateFiles: true, preserveLocalCaches: data.custom });
     app.on('will-quit', () => careerStore?.close());
   } catch (err) {
     appLogger.error('career', 'career.db unavailable', { message: String(err) });
@@ -1101,7 +1087,7 @@ app.whenReady().then(() => {
   const favorites = registerRecordFavorites(ipcMain, appPaths.recordsDir, careerStore);
   ipcMain.handle('records:list', () => listCareerRecords(appPaths.recordsDir));
   ipcMain.handle('career:index', (_e, reset?: boolean) =>
-    careerIndex.scan(appPaths.recordsDir, appPaths.appRoot, app.getPath('userData'),
+    careerIndex.scan(appPaths.recordsDir, appPaths.appRoot, data.careerDir,
       (rows, done) => sendStudio('career:progress', { rows, done }), reset === true));
   ipcMain.handle('maps:get', (_e, levelId: unknown, stage: unknown) => loadTerrainMap(appPaths.assetsDir, levelId, stage));
   ipcMain.handle('maps:routes', () => loadRouteData(appPaths.appRoot));
@@ -1149,7 +1135,7 @@ app.whenReady().then(() => {
   });
 
   {
-    const reader = new ReviewReader(appPaths.appRoot, appPaths.recordsDir, appPaths.assetsDir, app.getPath('userData'));
+    const reader = new ReviewReader(appPaths.appRoot, appPaths.recordsDir, appPaths.assetsDir, data.careerDir);
     app.on('will-quit', () => reader.stop());
     ipcMain.handle('review:analyze', (_e, file: string) => {
       const target = typeof file === 'string' && file ? file : replay.loaded?.file;
@@ -1163,7 +1149,7 @@ app.whenReady().then(() => {
     });
     if (buildFeatures.devFeatures) {
       const { SklandClient: SklandClientCtor } = require('./skland') as typeof import('./skland');
-      const sklandClient: SklandClient = new SklandClientCtor(app.getPath('userData'), careerStore);
+      const sklandClient: SklandClient = new SklandClientCtor(app.getPath('userData'), careerStore, data.careerDir);
       ipcMain.handle('review:history-stats', (_e, file?: string) => {
         const target = typeof file === 'string' && file ? file : replay.loaded?.file;
         if (!target || !fs.existsSync(target)) throw new Error('找不到指定的对局记录');

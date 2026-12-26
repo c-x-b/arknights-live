@@ -7,6 +7,7 @@ import type { UpdateState } from '../../../src/main/updater';
 import type { VideoPreferences, VideoPresetId } from '../../../src/live/video-prefs';
 import type { AppInfo, CaptureBackend, LiveWindowsResult, NicItem } from '../types';
 import { CollapseShortcut } from './CollapseShortcut';
+import { DataDirectory } from './DataDirectory';
 import { resolveUpdateNotesMarkdown } from '../components/UpdateNotesModal';
 
 import type { StudioPrefs } from '../../../src/main/studio-prefs';
@@ -666,6 +667,7 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
             重建统计
           </button>
         </Row>
+        <DataDirectory listening={props.listening} />
         <Row title="本地文件" hint="查看对局记录、程序文件与运行日志">
           <button class="btn-ghost" onClick={props.onOpenDataDir}>
             数据目录 ↗

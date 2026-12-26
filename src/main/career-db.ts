@@ -40,7 +40,7 @@ export class CareerStore {
   readonly file: string;
   private db: DatabaseSync;
 
-  constructor(dir: string, opts: { migrateFiles?: boolean } = {}) {
+  constructor(dir: string, opts: { migrateFiles?: boolean; preserveLocalCaches?: boolean } = {}) {
     const { DatabaseSync: Db } = require('node:sqlite') as typeof import('node:sqlite');
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, careerDbName);
@@ -48,7 +48,7 @@ export class CareerStore {
     // 主进程与统计线程各持一个连接：WAL 允许读写并发，busy_timeout 吸收短暂写锁。
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF;');
     this.migrate();
-    if (opts.migrateFiles) this.migrateFiles(dir);
+    if (opts.migrateFiles) this.migrateFiles(dir, opts.preserveLocalCaches);
   }
 
   close() {
@@ -111,7 +111,7 @@ export class CareerStore {
   }
 
   /** 首次启用数据库时，接管旧的森空岛 JSON 缓存；可重建的生涯摘要 JSON 直接删除。 */
-  private migrateFiles(dir: string) {
+  private migrateFiles(dir: string, preserveLocalCaches = false) {
     const read = (name: string) => {
       const file = path.join(dir, name);
       if (!fs.existsSync(file)) return undefined;
@@ -126,9 +126,12 @@ export class CareerStore {
     const sky = read(legacySklandCache);
     if (sky) {
       const s = sky.data as SklandGarrisonSummary | null;
-      if (s?.uid && Array.isArray(s.recent)) this.saveSkland(s);
-      fs.rmSync(sky.file, { force: true });
+      if (s?.uid && s.seasonId && Array.isArray(s.recent) && s.recent.every(item => item && typeof item === 'object')) {
+        this.saveSkland(s);
+        fs.rmSync(sky.file, { force: true });
+      }
     }
+    if (preserveLocalCaches) return;
     // 旧 JSON 摘要都早于当前引擎，不沿用，由统计线程从 .jsonl 重建。
     for (const name of legacyLocalCaches) fs.rmSync(path.join(dir, name), { force: true });
   }

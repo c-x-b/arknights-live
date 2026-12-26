@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('api', {
   onRecordsChanged: (cb: (payload: any) => void) => subscribe('records:changed', cb),
   appInfo: () => ipcRenderer.invoke('app:info'),
   openAppDir: () => ipcRenderer.invoke('app:open-app-dir'),
+  dataLocation: () => ipcRenderer.invoke('data:location'),
+  changeDataLocation: (mode: 'migrate' | 'switch' | 'reset') => ipcRenderer.invoke('data:change', mode),
   openDataDir: () => ipcRenderer.invoke('app:open-data-dir'),
   openLogsDir: () => ipcRenderer.invoke('app:open-logs-dir'),
   minimizeToTray: () => ipcRenderer.invoke('window:minimize-to-tray'),

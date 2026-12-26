@@ -193,3 +193,12 @@
   .favorite-error button {flex:none;}
   @media (max-width:1220px) { .favorite-label {display:none;} }
 }
+
+@scope (.career) to (.st-replay) {
+  .data-directory {flex-direction:column;align-items:stretch;gap:10px;}
+  .data-directory .setting-info {gap:6px;overflow-wrap:anywhere;}
+  .data-directory code {color:var(--text-2);font-size:12px;user-select:text;}
+  .data-directory summary {cursor:pointer;width:fit-content;}
+  .data-directory summary:hover {color:var(--accent);}
+  .companion .data-directory .setting-control {max-width:100%;flex-wrap:wrap;}
+}

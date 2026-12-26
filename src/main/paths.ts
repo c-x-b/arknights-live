@@ -216,3 +216,10 @@ export function inspectAssetsHealth(assetsDir: string): AssetsHealth {
     missingDirs,
   };
 }
+
+/** 可迁移的本地对局数据。日志、更新、插件和凭证继续使用各自的原路径。 */
+export function localDataPaths(defaults: Pick<AppPaths, 'recordsDir' | 'writableRoot'>, userData: string, root?: string) {
+  return root
+    ? { root, recordsDir: path.join(root, 'records'), careerDir: root }
+    : { root: defaults.writableRoot, recordsDir: defaults.recordsDir, careerDir: userData };
+}

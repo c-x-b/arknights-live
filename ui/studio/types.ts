@@ -149,6 +149,17 @@ export interface AppInfo {
   assetsHealth?: AssetsHealth;
 }
 
+export interface DataLocation {
+  root: string;
+  recordsDir: string;
+  careerDir: string;
+  custom: boolean;
+  override: boolean;
+  warning?: string;
+}
+
+export type DataLocationMode = 'migrate' | 'switch' | 'reset';
+
 export interface StudioBridgeApi {
   assetsBase: string;
   studioSetSource: (source: StudioSource) => Promise<StudioSource>;
@@ -156,6 +167,8 @@ export interface StudioBridgeApi {
   appInfo: () => Promise<AppInfo>;
   openAppDir?: () => Promise<void>;
   openDataDir: () => Promise<void>;
+  dataLocation: () => Promise<DataLocation>;
+  changeDataLocation: (mode: DataLocationMode) => Promise<boolean>;
   openLogsDir?: () => Promise<void>;
   minimizeToTray: () => Promise<void>;
   terrainMap: (levelId: string, stage: string) => Promise<unknown>;
