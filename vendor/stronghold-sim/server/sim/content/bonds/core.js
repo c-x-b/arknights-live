@@ -38,6 +38,7 @@
 // Hook priorities: 拉特兰 skillStart −10 (after kits' own ammo changes), 阿戈尔 death 11 (5-tier revive, before 不屈's
 // death 10; every `fatal` saver runs before any death hook), bondLayersChanged −100 (after the layer write).
 
+import { observeBossFactor } from '../../attack/health.js';
 import * as S from '../support/index.js';
 import { spawnYanyou } from '../tokens.js';
 import { kjeragColdWind } from '../devices.js';
@@ -313,7 +314,10 @@ function installKjerag(battle, pid, bb, members) {
     const f = t.s.flags;
     if (!f.cold && !f.freeze) return;
     const target = ex + per * S.bondLayers(battle, pid, 'kjeragShip');
-    if (base > 0 && target > 0) c.dmg.mul *= target / base;
+    if (base > 0 && target > 0) {
+      c.dmg.mul *= target / base;
+      if (battle.bossHitProbe) observeBossFactor(battle, t, c.dmg, 'bond:kjerag:cold', target / base, 1);
+    }
   };
   for (const u of members) onUnitHit(battle, u, onHit);
   if (reached(battle, pid, 'kjeragShip', bb.power_bond_char_cnt)) kjeragColdWind(battle, pid, bb);

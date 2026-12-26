@@ -2,6 +2,19 @@
 import { BOSS_HIT_LIMIT } from '../../../shared/constants.js';
 import { mitigate } from './calculation.js';
 
+// Optional per-battle observer. No event dispatch, RNG, lazy stat reads or writes to DamageInfo.
+// Failures must never interrupt settlement or the caller's content hook.
+export function observeBossHit(battle, ctx, estimate, ss, ts, final, lossInput) {
+  if (!ctx.target.isBoss || (battle.kind !== 'boss' && battle.kind !== 'hidden')
+      || Math.ceil(estimate) < BOSS_HIT_LIMIT * 0.9) return;
+  try { battle.bossHitProbe.hit(ctx, estimate, ss, ts, final, lossInput); } catch { /* observer only */ }
+}
+
+export function observeBossFactor(battle, target, dmg, key, mul, amount, penetration) {
+  if (!target?.isBoss || (battle.kind !== 'boss' && battle.kind !== 'hidden')) return;
+  try { battle.bossHitProbe.factor(dmg, key, mul, amount, penetration); } catch { /* observer only */ }
+}
+
 /**
  * 限伤 — the official boss-hit limit (shared/constants.js BOSS_HIT_LIMIT, docs/research/11-limits-official.md §2;
  * client `AutoChessStepModeManager._OnBossEnemyTakeDamage`: `d = ceil(value); if (d >= 300000) modifier.Cancel()`).
@@ -34,6 +47,7 @@ export function loseHp(battle, ctx, amount, { noHitLimit = false } = {}) {
   if (!target || !target.alive || !(amount > 0)) return 0;
   const lost = dmg.type === 'phys' || dmg.type === 'arts' ? mitigate(amount, dmg.type, target.s, dmg) : amount;
   if (!Number.isFinite(lost) || !(lost > 0)) return 0;
+  if (battle.bossHitProbe && !noHitLimit) observeBossHit(battle, ctx, lost, null, target._s, lost, amount);
   if (!noHitLimit && leaderHitCancelled(battle, target, lost)) return 0;
   return applyHpDecrease(battle, { ...ctx, kind: 'hpLoss' }, lost);
 }

@@ -8,6 +8,7 @@
 // Standing ATK / HP / DEF ratios are 直接乘算 (support.directMods). Live layers: support.bondLayers. A missing
 // threshold is not reached on version data, same rule as core.reached.
 
+import { observeBossFactor } from '../../attack/health.js';
 import * as S from '../support/index.js';
 import { ursusTempExtra } from '../garrisons.js';
 import { lendItemEffects } from '../items.js';
@@ -224,6 +225,7 @@ function giantKit(raw) {
         const t = c.target;
         if (!t || !t.findBuff || !t.findBuff('freeze')) return;
         c.dmg.mul *= frozenScale;
+        if (battle.bossHitProbe) observeBossFactor(battle, t, c.dmg, 'bond:kjerag:giant', frozenScale, 1);
         battle.removeStatus(t, 'freeze');
       }, { owner: unit });
       battle.on('tick', ({ dt }) => {

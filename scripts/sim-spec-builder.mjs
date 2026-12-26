@@ -280,6 +280,8 @@ export async function loadSimModules(spRoot) {
     dirMod,
     targetingMod,
     supportMod,
+    unitMod,
+    calculationMod,
   ] = await Promise.all([
     import(spUrl('server/data.js')),
     import(spUrl('server/workers/pool.js')),
@@ -298,8 +300,16 @@ export async function loadSimModules(spRoot) {
     import(spUrl('server/sim/dir.js')),
     import(spUrl('server/sim/targeting.js')),
     import(spUrl('server/sim/content/support/index.js')),
+    import(spUrl('server/sim/units.js')),
+    import(spUrl('server/sim/attack/calculation.js')),
   ]);
   return {
+    BOSS_HIT_LIMIT: constantsMod.BOSS_HIT_LIMIT,
+    BOSS_PROBE_VERSION: constantsMod.BOSS_PROBE_VERSION,
+    Unit: unitMod.Unit,
+    calculateBaseDamage: calculationMod.calculateBaseDamage,
+    estimateTargetDamage: calculationMod.estimateTargetDamage,
+    mitigate: calculationMod.mitigate,
     getVersionData: dataMod.getVersionData,
     setData: dataMod.setData,
     SimulationPool: poolMod.SimulationPool,

@@ -44,6 +44,7 @@
 // listeners when nobody carries one. 规程·序列Ⅰ keys live in garrisons/regulation.js and are spread in first.
 // A garrison_trigger_buff row runs its child (runChild) and does not also add its own layers.
 
+import { observeBossFactor } from '../../attack/health.js';
 import * as S from '../support/index.js';
 import { mitigate, attackInput } from '../../attack.js';
 import { frontOf } from '../../dir.js';
@@ -684,10 +685,18 @@ function installHitMods(battle, by) {
           // an ATK multiplier: fixed-value DoT ticks are not ATK-based
           if (Array.isArray(dmg.tags) && dmg.tags.includes('dot')) continue;
           const tags = target.def && target.def.tags;
-          if (Array.isArray(tags) && tags.includes(it.bbStr.check_tag)) dmg.amount *= S.num(it.bb.atk, 1);
+          if (Array.isArray(tags) && tags.includes(it.bbStr.check_tag)) {
+            const scale = S.num(it.bb.atk, 1);
+            dmg.amount *= scale;
+            if (battle.bossHitProbe) observeBossFactor(battle, target, dmg, `garrison:${it.gid}`, 1, scale);
+          }
         } else if (it.k > 0) {
           const hit = (S.num(it.bb.check_ab_flag, 0) && bound(target)) || (S.num(it.bb.check_sluggish, 0) && !!target.findBuff('sluggish'));
-          if (hit) dmg.mul = S.num(dmg.mul, 1) * (1 + S.num(it.bb.damage_scale_per_stack, 0) * it.k);
+          if (hit) {
+            const scale = 1 + S.num(it.bb.damage_scale_per_stack, 0) * it.k;
+            dmg.mul = S.num(dmg.mul, 1) * scale;
+            if (battle.bossHitProbe) observeBossFactor(battle, target, dmg, `garrison:${it.gid}`, scale, 1);
+          }
         }
       }
     });

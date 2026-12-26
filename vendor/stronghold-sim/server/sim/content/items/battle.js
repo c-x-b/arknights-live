@@ -42,6 +42,7 @@
 // m = own copies of that hammer + (1 if 蒸汽之心 applies and the type is on the field): burn ×m of arts damage,
 // undying duration ×m, ASPD ×m, tremble chance ×m. Granted hammers without an own copy use 蒸汽之心's blackboard.
 
+import { observeBossFactor } from '../../attack/health.js';
 import {
   num, itemRecord, itemKeyOf, itemEffectKey, itemIdsWithEffect, isVersionData, gameData, buffsOf, isOp, onField, unitBonds,
   isMember, bondActive, activeBondIds, isGroundOp, frontTile, alliesAround, passiveBuff, fxOn, battleStore, contentInfo, itemsOf, directMods, bodyInRadius,
@@ -417,8 +418,13 @@ function hammerAcquire(battle, rt, u) {
     if (!c.target.findBuff('palsy')) return;
     const defP = num(pp.def_penetrate);
     const resP = num(pp.magic_resist_penetrate);
+    const beforeDef = battle.bossHitProbe && (c.dmg.defIgnorePct || 0);
+    const beforeRes = battle.bossHitProbe && (c.dmg.resIgnorePct || 0);
     if (defP) c.dmg.defIgnorePct = Math.min(1, (c.dmg.defIgnorePct || 0) + defP);
     if (resP) c.dmg.resIgnorePct = Math.min(1, (c.dmg.resIgnorePct || 0) + resP);
+    if (battle.bossHitProbe) observeBossFactor(battle, c.target, c.dmg, S.tag, 1, 1, {
+      defIgnorePct: (c.dmg.defIgnorePct || 0) - beforeDef, resIgnorePct: (c.dmg.resIgnorePct || 0) - beforeRes,
+    });
   });
   return hs;
 }
@@ -729,7 +735,10 @@ const BY_BUFF = {
     if (sc === 1) return;
     S.on('hit', (c) => {
       if (c.source !== u || !c.target || !c.dmg || c.dmg.type === 'element' || isProc(c.dmg)) return;
-      if (c.target.s && c.target.s.flags.burstLock) c.dmg.mul *= sc;
+      if (c.target.s && c.target.s.flags.burstLock) {
+        c.dmg.mul *= sc;
+        if (battle.bossHitProbe) observeBossFactor(battle, c.target, c.dmg, S.tag, sc, 1);
+      }
     });
   },
   // 驱逐者警棍: damage × damage_scale against 晕眩 / 冻结 / 恐惧. flags.stun alone is not a stun.
@@ -738,7 +747,10 @@ const BY_BUFF = {
     if (sc === 1) return;
     S.on('hit', (c) => {
       if (c.source !== u || !c.target || !c.dmg || c.dmg.type === 'element' || isProc(c.dmg)) return;
-      if (hardControl(c.target)) c.dmg.mul *= sc;
+      if (hardControl(c.target)) {
+        c.dmg.mul *= sc;
+        if (battle.bossHitProbe) observeBossFactor(battle, c.target, c.dmg, S.tag, sc, 1);
+      }
     });
   },
   // 驱逐者瓦斯: stun / freeze / fear on an enemy in attack range lasts × (1 + one_minus_status_resistance).
@@ -815,7 +827,10 @@ const BY_BUFF = {
     if (!(pr > 0) || sc === 1) return;
     S.on('hit', (c) => {
       if (c.source !== u || !c.dmg || c.dmg.type === 'element' || isProc(c.dmg)) return;
-      if (chance(battle, pr)) c.dmg.amount *= sc;
+      if (chance(battle, pr)) {
+        c.dmg.amount *= sc;
+        if (battle.bossHitProbe) observeBossFactor(battle, c.target, c.dmg, S.tag, 1, sc);
+      }
     });
   },
   // 汲取者之喙: heal self heal_scale × the damage dealt. can_double (the fused 镰) doubles that while the skill is on.
@@ -926,7 +941,10 @@ const BY_EFFECT = {
     const r = num(p.radius, 3), sc = num(p.damage_scale, 1);
     S.on('hit', (c) => {
       if (c.source !== u || !c.target || c.target.side !== 'enemy' || c.dmg.type === 'element') return;
-      if (hypot(c.target.x - u.x, c.target.y - u.y) >= r - 1e-6) c.dmg.mul *= sc;
+      if (hypot(c.target.x - u.x, c.target.y - u.y) >= r - 1e-6) {
+        c.dmg.mul *= sc;
+        if (battle.bossHitProbe) observeBossFactor(battle, c.target, c.dmg, S.tag, sc, 1);
+      }
     });
   },
   // 炎国短刀 (chess_item_3_04_e): each skill activation +atk (≤ atk_buff_cnt stacks) — one 直接乘算 bonus of atk × stacks
@@ -1050,7 +1068,10 @@ const BY_EFFECT = {
       const t = battle.time - u.deployedAt;
       let m = sc;
       if (t > win + 1e-9) m = minus < 0 ? Math.max(1, sc + minus * Math.ceil((t - win) / step - 1e-9)) : 1;
-      if (m !== 1) c.dmg.mul *= m;
+      if (m !== 1) {
+        c.dmg.mul *= m;
+        if (battle.bossHitProbe) observeBossFactor(battle, c.target, c.dmg, S.tag, m, 1);
+      }
     });
   },
   // 拉特兰桥夹 (chess_item_4_08_e): ammo skill down to 1 bullet ⇒ prob: +ceil(ammo_percent × ammo) bullets (≤ max_trigger_cnt per deploy)
