@@ -500,7 +500,7 @@ export function saveSimPreferences(file: string, prefs: SimPreferences): SimPref
   return clean;
 }
 
-function snapshotSig(s: SimSnapshot, seeds: number): string {
+export function snapshotSig(s: SimSnapshot, seeds: number): string {
   return JSON.stringify({
     v: s.gameVersion,
     m: s.modeId,
@@ -530,6 +530,8 @@ function snapshotSig(s: SimSnapshot, seeds: number): string {
     currentEnemyEffects: s.currentEnemyEffects,
     board: s.board.map((u) => [u.uid, u.chessId, u.x, u.y, u.dir, u.items, u.loadout?.skillIndex, u.loadout?.currentEquip, u.loadout?.potentialRank, u.loadout?.cultivateEffectId, u.loadout?.charId, u.loadout?.charType]),
     bench: s.bench.map((u) => [u.uid, u.chessId, u.slot, u.items, u.loadout?.charId, u.loadout?.charType]),
+    reserveInputs: s.cmdUses?.some(use => use.confirmed)
+      ? s.bench.map(u => [u.uid, u.handSlot, u.charId, u.loadout]) : undefined,
     summons: s.summons,
     bonds: s.bonds,
   });

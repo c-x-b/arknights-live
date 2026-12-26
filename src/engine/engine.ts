@@ -473,6 +473,8 @@ export interface SimUnitSnapshot {
   y: number;
   dir: number;
   slot?: number;
+  /** 仅布局中可验证的干员手牌格，不能用展示槽或数组下标代替。 */
+  handSlot?: number;
   items: string[];
   loadout: ChessOperatorLoadout | null;
 }
@@ -492,6 +494,8 @@ export interface SimBondSnapshot {
 }
 
 export interface SimCommandUse {
+  /** 消解空间仅在本席同回合收到消费确认后置位。 */
+  confirmed?: true;
   id: string;
   targetEntityId: number | null;
 }
@@ -1085,6 +1089,7 @@ export class LiveEngine {
           y: pos?.y ?? -slot,
           dir: 1,
           slot,
+          ...(pos?.f === 0 && pos.x < 1 && pos.y <= 0 && slot < 10 ? { handSlot: slot } : {}),
           items,
           loadout: loadout ? { ...loadout, bondList: [...loadout.bondList] } : null,
         });
@@ -1838,12 +1843,18 @@ export class LiveEngine {
    *
    * 候选列表（`skill_change_1` 三选一 / `skill_change_2` 二选一）与当前指令由 `parseCommandBlock` 分离。
    */
-  private applyCommands(block: CommandBlock, out: Step[], at: number): void {
+  private applyCommands(block: CommandBlock, out: Step[], at: number, ownPrep: boolean): void {
     if (!block.current && !block.choices.length) return;
     const prevId = this.state.command?.id ?? null;
     const current = block.current ? this.commandView(block.current) : this.state.command;
     const choices = block.choices.map((t) => this.commandView(t, false));
     this.state.commandChoices = choices.length >= 2 ? choices : null;
+    if (ownPrep && this.mySeat != null && block.current?.id === 'aceffect_band_91' &&
+        prevId === block.current.id && this.state.command?.used === 0 && block.current.used === 1) {
+      // 回执未携带目标。若多次请求尚未消歧，不把最后一条猜作已消费。
+      const requests = this.roundCmdUses.filter(use => use.id === block.current!.id);
+      if (requests.length === 1 && requests[0].targetEntityId) requests[0].confirmed = true;
+    }
     if (block.current) this.state.command = current;
     if (this.state.players.length) this.syncPlayers();
     const sig = `${current?.id ?? ''}|${current?.cost ?? 0}|${choices.map((c) => c.id).join(',')}`;
@@ -2241,7 +2252,8 @@ export class LiveEngine {
         ownBlock = parseCommandBlock(frame.data, mine.end, limit, 'first');
       }
       this.noteCommandBlock(this.seatUsed, ownBlock);
-      this.applyCommands(ownBlock, out, frame.t);
+      this.applyCommands(ownBlock, out, frame.t, !isNewRound && prevPhaseBeforeSync === 'prep' &&
+        (nextPhaseForAttr === 'prep' || nextPhaseForAttr === 'battle'));
     }
     if (mine && (mineExact || mine.units.length)) {
       this.layoutKnown = true;
@@ -2362,7 +2374,7 @@ export class LiveEngine {
     }
     if (nextRoster306) this.lastServerRoster = nextRoster306;
     this.applyBondTable(bond306, frame.t);
-    this.applyCommands(cmdBlock306, out, frame.t);
+    this.applyCommands(cmdBlock306, out, frame.t, !isNewRound && prevPhaseBefore306 === 'prep');
     if (p[2] <= 50) this.state.hp = p[2];
     this.state.gold = p[5];
     this.state.term = p[4];
@@ -2434,7 +2446,8 @@ export class LiveEngine {
     this.state.term = p[11];
     this.state.price = p[13];
     this.state.syncedAt = frame.t;
-    this.applyCommands(cmdBlock354, out, frame.t);
+    this.applyCommands(cmdBlock354, out, frame.t,
+      p[7] === this.seatUsed && p[10] === this.state.round && this.state.phase === 'prep');
     if (roster) this.applyRoster(roster, out, frame.t);
     if (contents) { this.layoutKnown = true; this.applyLayout(contents.units); }
     const offers = parseShop(p, 19);

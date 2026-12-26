@@ -261,7 +261,8 @@ function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
   if (!ps) return out;
   const chessMap = ctx.raw.chess || {};
   const garrisons = ctx.raw.garrisons || {};
-  const ownOps = battle.allyUnits.filter((u) => u && u.kind === 'op' && u.ownerId === playerId);
+  // 同格的命令候补尚未部署，不能覆盖首发的前方格或重复计入开局叠层。
+  const ownOps = battle.allyUnits.filter((u) => u && u.kind === 'op' && !u.deferDeploy && u.ownerId === playerId);
   const opByHome = new Map();
   for (const u of ownOps) {
     if (Number.isInteger(u.homeR) && Number.isInteger(u.homeC)) {
@@ -1016,7 +1017,7 @@ export function diagnose(seedSpec, ctx, playerId, missed = new Set()) {
   function snapshotInitialOps() {
     if (initialOps.size) return;
     for (const u of battle.allyUnits || []) {
-      if (!own(u)) continue;
+      if (!own(u) || u.deferDeploy) continue;
       initialOps.set(u.id, {
         id: u.id,
         uid: u.uid,
@@ -1548,6 +1549,9 @@ async function handleRun(msg) {
       for (const us of pp?.unitStats || []) {
         if (us.kind !== 'op') continue;
         const meta = unitMetaByUid.get(us.uid);
+        // 未登场的预绑定候补也出现在 unitsEnd，alive=false 不足以证明阵亡。
+        if (meta?.commandReserveFor != null && !endAliveByUid.get(us.uid) &&
+            !us.dmg && !us.kills && !us.heal && !us.taken && !us.attacks) continue;
         const key = us.uid;
         let agg = unitAgg.get(key);
         if (!agg) {
