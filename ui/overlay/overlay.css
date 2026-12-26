@@ -688,18 +688,21 @@ body,
 .ov-unit-layer-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 2px 4px;
   padding: 1px 6px;
   border-radius: 4px;
   font-size: 11px;
   line-height: 1.35;
   border: 1px solid transparent;
   max-width: 100%;
+  box-sizing: border-box;
 }
 
 .ov-unit-layer-chip.is-zero {
   background: rgba(244, 63, 94, 0.2);
   border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
 }
 
 .ov-unit-layer-chip.is-zero .ov-ul-val {
@@ -709,6 +712,7 @@ body,
 .ov-unit-layer-chip.is-partial {
   background: rgba(245, 158, 11, 0.18);
   border-color: rgba(251, 191, 36, 0.5);
+  color: #fcd34d;
 }
 
 .ov-unit-layer-chip.is-partial .ov-ul-val {
@@ -718,6 +722,7 @@ body,
 .ov-unit-layer-chip.is-full {
   background: rgba(16, 185, 129, 0.16);
   border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
 }
 
 .ov-unit-layer-chip.is-full .ov-ul-val {
@@ -727,6 +732,7 @@ body,
 .ov-unit-layer-chip.is-uncapped {
   background: rgba(56, 189, 248, 0.14);
   border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
 }
 
 .ov-unit-layer-chip.is-uncapped .ov-ul-val {
@@ -736,6 +742,7 @@ body,
 .ov-unit-layer-chip.is-warn {
   background: rgba(244, 63, 94, 0.22);
   border-color: rgba(251, 113, 133, 0.78);
+  color: #fda4af;
 }
 
 .ov-unit-layer-chip.is-warn .ov-ul-val {

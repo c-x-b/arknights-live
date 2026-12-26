@@ -551,6 +551,7 @@ export function StudioApp() {
     onOpenAppDir: () => void api?.openAppDir?.(),
     onOpenDataDir: () => void api?.openDataDir(),
     onOpenLogsDir: () => void api?.openLogsDir?.(),
+    onOpenAppLink: async (target) => (await api?.openAppLink?.(target)) ?? false,
     overlayStatus,
     overlayPrefs,
     onOverlayPreview: () => void api?.overlayPreview(),

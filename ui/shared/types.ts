@@ -8,7 +8,7 @@ import type {
   ViewState,
   WaveView,
 } from '../../src/engine/engine';
-export type { SimBountyItem, SimBountySummary, SimCapBoostSource, SimDiagnosis, SimUnitLayerStat } from '../../src/main/sim-service';
+export type { SimBountyItem, SimBountySummary, SimCapBondEntry, SimCapBoostSource, SimDiagnosis, SimUnitLayerStat } from '../../src/main/sim-service';
 export type { LiveBattleUnitStack } from '../../src/engine/attribution';
 export type { BanPagerComboView, BanPhoneComboView } from '../../src/engine/engine';
 import type { SimViewState } from '../../src/main/sim-service';

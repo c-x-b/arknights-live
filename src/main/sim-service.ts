@@ -48,6 +48,12 @@ export interface SimCapBoostSource {
   detail: string;
 }
 
+export interface SimCapBondEntry {
+  id: string;
+  name: string;
+  cap: number;
+}
+
 export interface SimUnitLayerStat {
   uid: number;
   name: string;
@@ -55,6 +61,7 @@ export interface SimUnitLayerStat {
   avgLayers: number;
   cap: number | null;
   baseCap?: number;
+  capBonds?: SimCapBondEntry[];
   capBoosts?: SimCapBoostSource[];
   capDetail?: string;
   trigger: string;
@@ -209,6 +216,7 @@ interface SimRawUnitLayerAgg {
   elite: boolean;
   cap: number | null;
   baseCap?: number;
+  capBonds?: SimCapBondEntry[];
   capBoosts?: SimCapBoostSource[];
   capDetail?: string;
   trigger: string;
@@ -223,6 +231,7 @@ interface SimAccUnitLayer {
   elite: boolean;
   cap: number | null;
   baseCap?: number;
+  capBonds?: SimCapBondEntry[];
   capBoosts?: SimCapBoostSource[];
   capDetail?: string;
   trigger: string;
@@ -271,6 +280,7 @@ function toAccUnitLayer(ul: SimRawUnitLayerAgg): SimAccUnitLayer {
     elite: ul.elite,
     cap: ul.cap,
     ...(ul.baseCap != null ? { baseCap: ul.baseCap } : {}),
+    ...(ul.capBonds?.length ? { capBonds: ul.capBonds.map((x) => ({ ...x })) } : {}),
     ...(ul.capBoosts?.length ? { capBoosts: ul.capBoosts.map((x) => ({ ...x })) } : {}),
     ...(ul.capDetail ? { capDetail: ul.capDetail } : {}),
     trigger: ul.trigger,
@@ -346,6 +356,7 @@ function mergeAccumulator(acc: SimAccumulator, seedCursor: number, raw: SimBatch
       prev.total += ul.total;
       if (!prev.warnText && ul.warnText) prev.warnText = ul.warnText;
       if (prev.baseCap == null && ul.baseCap != null) prev.baseCap = ul.baseCap;
+      if (!prev.capBonds?.length && ul.capBonds?.length) prev.capBonds = ul.capBonds.map((x) => ({ ...x }));
       if (!prev.capBoosts?.length && ul.capBoosts?.length) prev.capBoosts = ul.capBoosts.map((x) => ({ ...x }));
       if (!prev.capDetail && ul.capDetail) prev.capDetail = ul.capDetail;
       for (const b of ul.bonds || []) {
@@ -409,6 +420,7 @@ function buildResultFromAccumulator(acc: SimAccumulator, base: SimResult): SimRe
       avgLayers: Number((ul.total / seeds).toFixed(1)),
       cap: ul.cap,
       ...(ul.baseCap != null ? { baseCap: ul.baseCap } : {}),
+      ...(ul.capBonds?.length ? { capBonds: ul.capBonds.map((x) => ({ ...x })) } : {}),
       ...(ul.capBoosts?.length ? { capBoosts: ul.capBoosts.map((x) => ({ ...x })) } : {}),
       ...(ul.capDetail ? { capDetail: ul.capDetail } : {}),
       trigger: ul.trigger,

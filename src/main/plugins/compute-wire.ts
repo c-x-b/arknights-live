@@ -34,6 +34,7 @@ const regular = fields({
     dmgShare: num, avgKills: num, avgHeal: num, avgTaken: num, endDeadRate: prob })),
   unitLayerStats: optional(list(fields({ ...unit, elite: bool, avgLayers: num, cap: optional(num),
     baseCap: optional(num), trigger: text, warnText: optional(text), capDetail: optional(text), bonds: list(gain),
+    capBonds: optional(list(fields({ ...named, cap: (v: unknown) => num(v) && Number.isInteger(v) && (v as number) > 0 }))),
     capBoosts: optional(list(fields({ kind: text, name: text, charId: text, elite: bool, delta: Number.isFinite, detail: text }))),
   }))),
   diagnosis: optional(fields({ summary: text, details: list(text), kind: text, lane: optional(text) })),

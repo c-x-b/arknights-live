@@ -1505,6 +1505,26 @@ app.whenReady().then(() => {
     return appPaths.logsDir;
   });
 
+  const APP_EXTERNAL_LINKS: Record<string, string> = {
+    source: 'https://github.com/c-x-b/arknights-live#readme',
+    issues: 'https://github.com/c-x-b/arknights-live/issues',
+  };
+  ipcMain.handle('app:open-link', async (_e, target: unknown) => {
+    if (typeof target !== 'string' || !Object.prototype.hasOwnProperty.call(APP_EXTERNAL_LINKS, target)) {
+      return false;
+    }
+    try {
+      await shell.openExternal(APP_EXTERNAL_LINKS[target]);
+      return true;
+    } catch (err) {
+      appLogger.warn('app', 'open external link failed', {
+        target,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  });
+
   ipcMain.handle('record:open', (_e, file: string) => openRecordFile(file));
 
   ipcMain.handle('replay:play', () => { if (studioSource === 'replay') replay.play(); });

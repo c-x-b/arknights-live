@@ -1,5 +1,5 @@
-import { predictedLayerTotals } from '@shared/predicted-layers';
-import { BountyVerdict, CapBoostBadge, LiveLayers, SimDetails } from '@shared/SimInsights';
+import { formatCapBonds, predictedLayerTotals } from '@shared/predicted-layers';
+import { BountyVerdict, CapBoostBadge, CapSplitBadge, LiveLayers, SimDetails } from '@shared/SimInsights';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { SimViewState, ViewState } from '@shared/types';
 import { enemyIconUrl, handleEnemyIconError } from '@shared/enemy-icon';
@@ -981,13 +981,14 @@ export function ReplayView(props: Props) {
                                       ? 'full'
                                       : 'partial';
                               const av = avatarLookup.byUid.get(u.uid) ?? avatarLookup.byName.get(u.name);
+                              const split = !u.warnText && hasCap ? formatCapBonds(u.capBonds) : null;
                               return (
                                 <span
                                   key={u.uid}
                                   class={`st-ul-chip ${tone}`}
                                   title={u.warnText
-                                    ? `${u.name}${u.elite ? '★' : ''} · ${u.trigger}`
-                                    : `${u.name}${u.elite ? '★' : ''}（${u.trigger}）· ${u.bonds.map((b) => `${b.name}+${fmtNum(b.avgLayers)}`).join('、') || '未触发'}${hasCap ? ` / 上限 ${u.cap}` : ''}${u.capDetail ? `\n上限拆解：${u.capDetail}` : ''}`}
+                                    ? `${u.name}${u.elite ? '★' : ''} · ${u.trigger || u.warnText}`
+                                    : `${u.name}${u.elite ? '★' : ''}（${u.trigger}）· ${u.bonds.map((b) => `${b.name}+${fmtNum(b.avgLayers)}`).join('、') || '未触发'}${hasCap ? ` / 上限 ${u.cap}` : ''}${split ? `\n${split.detail}` : ''}${u.capDetail ? `\n上限拆解：${u.capDetail}` : ''}`}
                                 >
                                   {!u.warnText && av && <img src={`${assetsBase}/operator-avatars/${av}.png`} alt={u.name} />}
                                   <span>
@@ -995,6 +996,7 @@ export function ReplayView(props: Props) {
                                     {u.elite ? '★' : ''}{' '}
                                     {u.warnText || (hasCap ? `${fmtNum(u.avgLayers)}/${u.cap}` : `+${fmtNum(u.avgLayers)}`)}
                                   </span>
+                                  {!u.warnText && hasCap && <CapSplitBadge capBonds={u.capBonds} />}
                                   {!u.warnText && hasCap && <CapBoostBadge boosts={u.capBoosts} assetsBase={assetsBase} />}
                                 </span>
                               );

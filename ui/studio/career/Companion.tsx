@@ -1,11 +1,11 @@
 import type { ComponentChildren } from 'preact';
 import { repairView } from '@shared/updater-ui';
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import type { LiveStatus, OverlayPreferences, OverlayRuntimeStatus } from '@shared/types';
 import type { SimPreferences } from '../../../src/main/sim-service';
 import type { UpdateState } from '../../../src/main/updater';
 import type { VideoPreferences, VideoPresetId } from '../../../src/live/video-prefs';
-import type { AppInfo, CaptureBackend, LiveWindowsResult, NicItem } from '../types';
+import type { AppExternalLink, AppInfo, CaptureBackend, LiveWindowsResult, NicItem } from '../types';
 import { CollapseShortcut } from './CollapseShortcut';
 import { DataDirectory } from './DataDirectory';
 import { resolveUpdateNotesMarkdown } from '../components/UpdateNotesModal';
@@ -40,6 +40,7 @@ export interface CompanionProps {
   onOpenAppDir: () => void;
   onOpenDataDir: () => void;
   onOpenLogsDir: () => void;
+  onOpenAppLink: (target: AppExternalLink) => Promise<boolean>;
   overlayStatus: OverlayRuntimeStatus | null;
   overlayPrefs: OverlayPreferences | null;
   onOverlayPreview: () => void;
@@ -66,12 +67,13 @@ export interface CompanionProps {
   onToggleDevMode: (on: boolean) => void;
 }
 
-export function Row({ title, hint, children }: { title: string; hint?: string; children: ComponentChildren }) {
+export function Row({ title, hint, error, children }: { title: string; hint?: string; error?: string; children: ComponentChildren }) {
   return (
     <div class="setting-row">
       <div class="setting-info">
         <span class="setting-title">{title}</span>
         {hint && <span class="setting-desc">{hint}</span>}
+        {error && <span role="alert" class="settings-error">{error}</span>}
       </div>
       <div class="setting-control">{children}</div>
     </div>
@@ -408,6 +410,20 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
   const { onOverlayPrefsPatch, onSimPrefsPatch, onVideoPrefsPatch } = props;
   const hasFfmpeg = liveWinData?.encoder !== 'mjpeg-avi';
   const [ffmpegCmdCopied, setFfmpegCmdCopied] = useState(false);
+  const [appLinkError, setAppLinkError] = useState('');
+  const appLinkReqRef = useRef(0);
+  const openAppLink = (target: AppExternalLink) => {
+    const reqId = ++appLinkReqRef.current;
+    setAppLinkError('');
+    void Promise.resolve()
+      .then(() => props.onOpenAppLink(target))
+      .then((opened) => {
+        if (reqId === appLinkReqRef.current && !opened) setAppLinkError('无法打开外部链接，请稍后重试。');
+      })
+      .catch(() => {
+        if (reqId === appLinkReqRef.current) setAppLinkError('无法打开外部链接，请稍后重试。');
+      });
+  };
   const copyFfmpegCmd = () => {
     const cmd = 'winget install Gyan.FFmpeg';
     const done = () => {
@@ -679,6 +695,26 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
           </button>
           <button class="btn-ghost" onClick={props.onOpenLogsDir}>
             日志目录 ↗
+          </button>
+        </Row>
+        <Row title="项目与反馈" hint="查看源代码与使用说明，或前往 GitHub 提交问题与建议" error={appLinkError}>
+          <button
+            type="button"
+            class="btn-ghost"
+            data-app-link="source"
+            title="在系统浏览器中打开"
+            onClick={() => openAppLink('source')}
+          >
+            查看源代码 ↗
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            data-app-link="issues"
+            title="在系统浏览器中打开"
+            onClick={() => openAppLink('issues')}
+          >
+            问题反馈 ↗
           </button>
         </Row>
         {devFeatures && (

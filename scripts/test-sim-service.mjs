@@ -398,6 +398,14 @@ try {
   assert.equal(eyjaStat?.cap, 63, '纯烬艾雅法拉 + 正直教官(+10) + Mon3tr(+30%) + 阿米娅(+1) + 莱塔尼亚990余量9 应得上限 63');
   assert.equal(eyjaStat?.baseCap, 29, '999 余量截断后基础上限应为 9 + 20 = 29');
   assert.deepEqual(
+    eyjaStat?.capBonds,
+    [
+      { id: 'docShip', name: '聚合', cap: 54 },
+      { id: 'lethaniaShip', name: '莱塔尼亚', cap: 9 },
+    ],
+    '经 SimService buildResultFromAccumulator 后应完整保留多盟约分计 capBonds',
+  );
+  assert.deepEqual(
     eyjaStat?.capBoosts?.map((b) => [b.kind, b.name, b.charId, b.elite, b.delta]),
     [
       ['bondstackmax', 'Mon3tr', 'char_4179_monstr', false, 6],
@@ -757,6 +765,12 @@ try {
   const stats2WA = await runWarfarinCase([qiubai, warfW(9102, 3, 3, 1), warfW(9101, 3, 5, 3), amiyaW(9103, 2, 4, 0)], true);
   assert.equal(stats2WA.find((u) => u.uid === 9101)?.cap, 22, '双白华法琳 + 白阿米娅应触发 4 次 -> (7+4)×2=22');
   assert.equal(stats2WA.find((u) => u.uid === 9101)?.baseCap, 14, '多轮累加合并后应保留 baseCap');
+  assert.equal(stats2WA.find((u) => u.uid === 9101)?.capBonds?.length, 2, '多轮累加合并后应保留多盟约 capBonds');
+  assert.equal(
+    stats2WA.find((u) => u.uid === 9101)?.capBonds?.reduce((s, b) => s + b.cap, 0),
+    22,
+    '多轮累加合并后 capBonds 之和应等于总上限 22',
+  );
   assert.deepEqual(
     stats2WA.find((u) => u.uid === 9101)?.capBoosts?.map((b) => [b.kind, b.name, b.charId, b.delta]),
     [['extra', '阿米娅', 'char_1037_amiya3', 8]],

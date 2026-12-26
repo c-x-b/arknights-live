@@ -671,6 +671,7 @@ function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
     let totalBaseCap = 0;
     let anyClipped = false;
     const mergedBoosts = new Map();
+    const clippedCapBonds = [];
     for (const [bId, cVal] of rec.capByBond.entries()) {
       const room = Math.max(0, maxLayerCap - (startLayers.get(bId) || 0));
       const bVal = rec.baseCapByBond.get(bId) ?? cVal;
@@ -678,6 +679,10 @@ function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
       totalCap += r.finalVal;
       totalBaseCap += r.baseVal;
       if (r.clipped) anyClipped = true;
+      const rounded = Math.round(r.finalVal);
+      if (rounded > 0) {
+        clippedCapBonds.push({ id: bId, name: ctx.raw.bonds?.[bId]?.name || bId, cap: rounded });
+      }
     }
     if (rec.wholeCapSum > 0) {
       let maxRoom = 0;
@@ -717,12 +722,18 @@ function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
       }
     }
 
+    const capBonds =
+      cap != null && cap > 0 && rec.wholeCapSum === 0 && clippedCapBonds.length >= 2
+        ? clippedCapBonds.sort((a, b) => (b.cap - a.cap) || a.name.localeCompare(b.name, 'zh-CN'))
+        : undefined;
+
     out.set(rec.uid, {
       uid: rec.uid,
       name: rec.name,
       elite: rec.elite,
       cap,
       ...(baseCap != null ? { baseCap } : {}),
+      ...(capBonds ? { capBonds } : {}),
       ...(capBoosts ? { capBoosts } : {}),
       ...(capDetail ? { capDetail } : {}),
       trigger: rec.trigger || '战中',
@@ -1637,6 +1648,7 @@ async function handleRun(msg) {
       const cap = capInfo ? capInfo.cap : null;
       const warnText = capInfo?.warnText || undefined;
       const baseCap = capInfo?.baseCap;
+      const capBonds = capInfo?.capBonds;
       const capBoosts = capInfo?.capBoosts;
       const capDetail = capInfo?.capDetail;
       if (!(cap > 0) && !(total > 0) && !warnText) continue;
@@ -1645,6 +1657,7 @@ async function handleRun(msg) {
       const trigger = capInfo?.trigger || '战中';
       const boostExtras = {
         ...(baseCap != null ? { baseCap } : {}),
+        ...(capBonds?.length ? { capBonds } : {}),
         ...(capBoosts?.length ? { capBoosts } : {}),
         ...(capDetail ? { capDetail } : {}),
       };

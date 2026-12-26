@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('api', {
   changeDataLocation: (mode: 'migrate' | 'switch' | 'reset') => ipcRenderer.invoke('data:change', mode),
   openDataDir: () => ipcRenderer.invoke('app:open-data-dir'),
   openLogsDir: () => ipcRenderer.invoke('app:open-logs-dir'),
+  openAppLink: (target: 'source' | 'issues') => ipcRenderer.invoke('app:open-link', target),
   minimizeToTray: () => ipcRenderer.invoke('window:minimize-to-tray'),
   play: () => ipcRenderer.invoke('replay:play'),
   pause: () => ipcRenderer.invoke('replay:pause'),

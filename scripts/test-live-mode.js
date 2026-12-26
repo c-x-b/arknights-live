@@ -335,6 +335,7 @@ const last = () => messages.filter(m => m.topic === 'frame').at(-1).payload;
   let uOverlayPreviewCalls = 0;
   let uSimDisposeArgs = [];
   let uQuitCalls = 0;
+  let shellOpenError = null;
   let fakeUpdaterInstance = null;
   class FakeUpdaterSession extends EventEmitter {
     constructor() { super(); this.current = { phase: 'idle', frames: 0, dir: null }; this.startGate = deferred(); uSessions.push(this); }
@@ -415,7 +416,12 @@ const last = () => messages.filter(m => m.topic === 'frame').at(-1).payload;
       screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1320, height: 960 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1320, height: 960 } }) },
       globalShortcut: { register() {}, isRegistered: () => false, unregister() {}, unregisterAll() {} },
       ipcMain: { handle: (name, cb) => uIpc.set(name, cb), on() {} },
-      shell: { openExternal: async (u) => { openedUrls.push(u); } },
+      shell: {
+        openExternal: async (u) => {
+          if (shellOpenError) throw shellOpenError;
+          openedUrls.push(u);
+        },
+      },
       dialog: { showSaveDialog: () => Promise.resolve({ canceled: true }) },
     },
     './updater': { UpdaterService: FakeUpdaterService, isAllowedUpdateUrl: realUpdater.isAllowedUpdateUrl },
@@ -477,6 +483,21 @@ const last = () => messages.filter(m => m.topic === 'frame').at(-1).payload;
   assert.equal(await uInvoke('updater:open-url', 'https://pan.quark.cn/s/allowed'), true);
   assert.equal(await uInvoke('updater:open-url', 'https://github.com/c-x-b/arknights-live/releases/tag/v0.3.1'), true);
   assert.deepEqual(openedUrls, ['https://pan.quark.cn/s/allowed', 'https://github.com/c-x-b/arknights-live/releases/tag/v0.3.1']);
+
+  // 2b) app:open-link 仅允许白名单键 source / issues，拒绝任意 URL 与原型键
+  openedUrls.length = 0;
+  for (const bad of ['https://evil.example', 'javascript:alert(1)', 'file:///C:/evil.exe', 'toString', '__proto__', 'constructor', null, 123]) {
+    assert.equal(await uInvoke('app:open-link', bad), false, `app:open-link must reject ${String(bad)}`);
+  }
+  assert.equal(await uInvoke('app:open-link', 'source'), true);
+  assert.equal(await uInvoke('app:open-link', 'issues'), true);
+  assert.deepEqual(openedUrls, [
+    'https://github.com/c-x-b/arknights-live#readme',
+    'https://github.com/c-x-b/arknights-live/issues',
+  ]);
+  shellOpenError = new Error('no browser');
+  assert.equal(await uInvoke('app:open-link', 'source'), false, 'shell.openExternal 异常时应安全返回 false');
+  shellOpenError = null;
 
   // 3) 监听中 apply 被延后；停止监听（finishLive）后自动清掉 deferredReason
   await uInvoke('updater:download');

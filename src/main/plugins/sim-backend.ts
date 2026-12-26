@@ -38,8 +38,9 @@ export abstract class SimBackend {
             meanLeaks: raw.leaksList.reduce((n, value) => n + value, 0) / seeds,
             clearProb: raw.leaksList.filter(n => n === 0).length / seeds,
             layerGains: raw.layerGains.map(g => ({ ...g, avgLayers: g.total / seeds })),
-            unitLayerStats: raw.unitLayers.map(u => ({
+            unitLayerStats: raw.unitLayers.map(({ capBonds, ...u }) => ({
               ...u, avgLayers: u.total / seeds,
+              ...(capBonds?.length ? { capBonds: capBonds.map(b => ({ ...b })) } : {}),
               bonds: u.bonds.map(b => ({ ...b, avgLayers: b.total / seeds })),
             })),
           });

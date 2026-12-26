@@ -159,6 +159,7 @@ export interface DataLocation {
 }
 
 export type DataLocationMode = 'migrate' | 'switch' | 'reset';
+export type AppExternalLink = 'source' | 'issues';
 
 export interface StudioBridgeApi {
   assetsBase: string;
@@ -170,6 +171,7 @@ export interface StudioBridgeApi {
   dataLocation: () => Promise<DataLocation>;
   changeDataLocation: (mode: DataLocationMode) => Promise<boolean>;
   openLogsDir?: () => Promise<void>;
+  openAppLink?: (target: AppExternalLink) => Promise<boolean>;
   minimizeToTray: () => Promise<void>;
   terrainMap: (levelId: string, stage: string) => Promise<unknown>;
   routeData: () => Promise<unknown>;
