@@ -122,7 +122,25 @@ export interface SimResult {
 
 export type SimStatus = 'idle' | 'unavailable' | 'disabled' | 'unsupported' | 'running' | 'ready' | 'error';
 
+/** Boss 预测沿用调度和代际隔离，独立于漏怪统计、追加采样和校准账本。 */
+export interface BossPrediction {
+  poolHp: number;
+  meanDamage: number;
+  minDamage: number;
+  maxDamage: number;
+  killSec: number | null;
+  kills: number;
+  seeds: number;
+  elapsedMs: number;
+  errors: number;
+  participants: number;
+  expected: number;
+  units: Array<{ uid: number; name: string; damage: number; deaths: number }>;
+}
+
 export interface SimViewState {
+  boss?: BossPrediction;
+  bossSelectedSeat?: number;
   available: boolean;
   enabled: boolean;
   seeds: number;
@@ -543,6 +561,7 @@ interface SimJob {
   snapshot: SimSnapshot;
   seeds: number;
   seedOffset: number;
+  boss?: (prediction: BossPrediction, partial: boolean) => void;
   result: (result: SimResult, raw?: SimBatchRaw) => void;
   error: (error: string) => void;
 }
@@ -645,7 +664,18 @@ export class SimWorkerHostClient {
         return;
       }
       if (msg?.type === 'error' && msg.id == null) return fail(String(msg.error || '推演引擎加载失败'));
-      if (!this.active || msg?.id !== this.active.wireId || (msg.type !== 'result' && msg.type !== 'error')) return;
+      if (!this.active || msg?.id !== this.active.wireId) return;
+      if (msg.type === 'boss') {
+        const { job } = this.active;
+        if (!msg.partial) {
+          this.active = null;
+          this.childCrashCount = 0;
+        }
+        job.boss?.(msg.boss, !!msg.partial);
+        if (!msg.partial) this.pump();
+        return;
+      }
+      if (msg.type !== 'result' && msg.type !== 'error') return;
       const { job } = this.active;
       if (msg.type === 'error') {
         if (canFallback) return fail(String(msg.error || '外部引擎模拟失败'));
@@ -757,6 +787,7 @@ export class SimService {
   private failedCount = 0;
   private failedNextAutoAt = 0;
   private acc: SimAccumulator | null = null;
+  private readonly bossCache = new Map<string, BossPrediction>();
   private readonly resultCache = new Map<string, CachedSimulation>();
   private lastListening = false;
   private debounceTimer: NodeJS.Timeout | null = null;
@@ -856,7 +887,10 @@ export class SimService {
     this.lastDoneSig = '';
     this.clearFailureState();
     this.acc = null;
-    if (!preserveCache) this.resultCache.clear();
+    if (!preserveCache) {
+      this.resultCache.clear();
+      this.bossCache.clear();
+    }
   }
 
   private nowMs(): number {
@@ -1005,7 +1039,9 @@ export class SimService {
   ): { seat: number | undefined; effectiveSeat: number; isSelf: boolean; targetRound: number | undefined; effectiveRound: number } {
     const mySeat = engine.seatUsed;
     let seat: number | undefined;
-    if (this.viewSeat != null && this.viewSeat !== mySeat) {
+    // 实时首领卡始终跟随游戏棋盘，避免 Studio 上回合选座遮蔽当前预测。
+    const liveBoss = listening && (view.round === 14 || view.round === 15);
+    if (!liveBoss && this.viewSeat != null && this.viewSeat !== mySeat) {
       const picked = view.players.find((p) => p.seat === this.viewSeat);
       if (picked && !(view.round >= 1 && picked.hp === 0)) {
         seat = this.viewSeat;
@@ -1013,7 +1049,7 @@ export class SimService {
         // 目标队友已淘汰，与界面 resolveSeatView 一致自动回退到本方
         this.viewSeat = null;
       }
-    } else if (listening && view.phase === 'prep' && view.viewingSeat != null && view.viewingSeat !== mySeat) {
+    } else if ((listening || view.round >= 14) && view.phase === 'prep' && view.viewingSeat != null && view.viewingSeat !== mySeat) {
       const picked = view.players.find(p => p.seat === view.viewingSeat);
       if (!(view.round >= 1 && picked?.hp === 0)) seat = view.viewingSeat;
     }
@@ -1054,6 +1090,62 @@ export class SimService {
     });
   }
 
+  private predictBoss(
+    engine: LiveEngine, view: ViewState, seat: number, round: number,
+    options: { manual?: boolean; force?: boolean; immediate?: boolean; defer?: boolean },
+  ): void {
+    this.pendingBattleStart = null;
+    this.pendingCalibration = null;
+    const snap = engine.buildSimSnapshot({ seat, targetRound: round });
+    if (!snap?.boss) return this.showMissing(view, seat, round, seat === engine.seatUsed);
+
+    // 含队友装备、指令、阵位和 Boss 分组，避免换阵后误用同席位旧结果。
+    const sig = JSON.stringify(snap);
+    if (!options.force) {
+      if (sig === this.inflightSig && (!options.defer || this.inflightManual)) return;
+      if (sig === this.pendingSig && !options.immediate && !options.defer) return;
+      if (sig === this.lastDoneSig && this.state.status === 'ready' && this.state.boss) return;
+    }
+    this.clearDebounce();
+    this.cancelInflight();
+    const cached = !options.force && this.bossCache.get(sig);
+    const target = { round, currentRound: view.round, seat, isSelf: snap.isSelf,
+      bossSelectedSeat: !this.lastListening && this.viewSeat === seat ? seat : undefined };
+    if (cached) {
+      this.lastDoneSig = sig;
+      this.clearFailureState();
+      this.emitState({ ...this.makeBaseState('ready'), ...target, seeds: cached.seeds, boss: cached });
+      return;
+    }
+    if (options.defer) {
+      const reason = '实时对局中已暂停自动推演';
+      if (this.state.reason !== reason || this.state.round !== round || this.state.seat !== seat) {
+        this.emitState({ ...this.makeBaseState('idle', reason), ...target });
+      }
+      return;
+    }
+    if (options.manual) this.clearFailureState();
+    else if (this.shouldThrottleAutoRun(sig)) return;
+    this.scheduleRun(snap, sig, 2, options.immediate ? 0 : 75, { manual: options.manual });
+  }
+
+  private onBossResult(id: number, boss: BossPrediction, partial: boolean): void {
+    if (id !== this.inflightId) return;
+    if (!partial) {
+      this.lastDoneSig = this.inflightSig;
+      this.inflightId = null;
+      this.inflightSig = '';
+      this.inflightManual = false;
+      this.clearFailureState();
+      this.bossCache.set(this.lastDoneSig, boss);
+      if (this.bossCache.size > MAX_CACHE_ENTRIES) {
+        const first = this.bossCache.keys().next();
+        if (!first.done) this.bossCache.delete(first.value);
+      }
+    }
+    this.emitState({ ...this.state, status: partial ? 'running' : 'ready', reason: '', seeds: boss.seeds, boss });
+  }
+
   /**
    * 随主进程 broadcast 调用：根据当前阶段决定是否自动触发防抖模拟、开战抓取模拟、进度跳转立即模拟，或冻结/更新战后实绩。
    */
@@ -1075,7 +1167,7 @@ export class SimService {
 
     const target = this.resolveTarget(engine, view);
 
-    // 1) 优先处理不可模拟状态（idle / R14-15 Boss / 无地图），连播切入 Boss 战也立即收起预测条
+    // 1) 优先处理不可模拟状态（idle / 无地图），连播切入 Boss 战也立即收起预测条
     if (view.round <= 0 || view.phase === 'idle') {
       this.pendingBattleStart = null;
       this.clearDebounce();
@@ -1085,17 +1177,18 @@ export class SimService {
       return;
     }
     if (target.effectiveRound > 13) {
+      if (target.effectiveRound === view.round && view.round <= 15 && view.phase === 'prep'
+          && (ctx.listening || !ctx.playing || ctx.immediate)) {
+        return this.predictBoss(engine, view, target.effectiveSeat, view.round, {
+          immediate: ctx.immediate || resumeAuto, defer: ctx.deferAuto,
+        });
+      }
+      // 作战切回实况，回放连播不自动占用实时通道。
       this.pendingBattleStart = null;
       this.clearDebounce();
       this.cancelInflight();
-      if (this.state.status !== 'unsupported' || this.state.currentRound !== view.round) {
-        this.emitState({
-          ...this.makeBaseState('unsupported', 'R14/R15 首领战暂未开启模拟'),
-          currentRound: view.round,
-          round: target.effectiveRound,
-          seat: target.effectiveSeat,
-          isSelf: target.isSelf,
-        });
+      if (this.state.status !== 'idle' || this.state.currentRound !== view.round || this.state.reason) {
+        this.emitState({ ...this.makeBaseState('idle'), currentRound: view.round, round: target.effectiveRound });
       }
       return;
     }
@@ -1238,10 +1331,15 @@ export class SimService {
     const seat = req.seat ?? target.effectiveSeat;
     const targetRound = req.targetRound ?? target.targetRound;
     const round = targetRound ?? view.round;
-    if (!round || round < 1 || round > 13 || !view.mapId) {
+    if (round === 14 || round === 15) {
+      if (view.round !== round || view.phase !== 'prep') return this.current;
+      this.predictBoss(engine, view, seat, round, { manual: true, immediate: true, force: req.force });
+      return this.current;
+    }
+    if (!round || round < 1 || round > 15 || !view.mapId) {
       this.clearDebounce();
       this.cancelInflight();
-      const reason = round > 13 ? 'R14/R15 首领战暂未开启模拟'
+      const reason = round > 15 ? '不支持该回合'
         : !round || round < 1 ? '等待对局开始' : '中途采集缺少地图信息，无法模拟';
       this.emitState({
         ...this.makeBaseState('unsupported', reason),
@@ -1299,7 +1397,7 @@ export class SimService {
     } else {
       this.pendingSig = sig;
       this.debounceTimer = setTimeout(fire, delayMs);
-      if (this.state.seat !== snap.seat || this.state.round !== snap.round || this.state.isFutureWave !== snap.isFutureWave) {
+      if (snap.boss || this.state.boss || this.state.seat !== snap.seat || this.state.round !== snap.round || this.state.isFutureWave !== snap.isFutureWave) {
         this.cancelInflight();
         this.emitState({
           ...this.makeBaseState('running'),
@@ -1360,6 +1458,8 @@ export class SimService {
       isFutureWave: snap.isFutureWave,
       seat: snap.seat,
       isSelf: snap.isSelf,
+      boss: undefined,
+      bossSelectedSeat: snap.boss && !this.lastListening && this.viewSeat === snap.seat ? snap.seat : undefined,
       result: keepOld ? this.state.result : null,
       stale: Boolean(keepOld),
       error: '',
@@ -1368,6 +1468,7 @@ export class SimService {
     if (this.inflightId !== id) return;
     this.host.run({
       id, priority: this.opts.priority ?? 'high', snapshot: snap, seeds, seedOffset: this.inflightSeedOffset,
+      boss: (boss, partial) => this.onBossResult(id, boss, partial),
       result: (result, raw) => this.onChildResult(id, result, raw),
       error: error => this.onChildError(id, error),
     });
@@ -1548,6 +1649,7 @@ export class SimService {
       ...this.state,
       status: 'error',
       reason: '',
+      boss: undefined,
       result: keepCurrentResult ? this.state.result : null,
       stale: false,
       error,

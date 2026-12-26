@@ -497,6 +497,10 @@ export interface SimCommandUse {
 }
 
 export interface SimSnapshot {
+  /** 仅 Boss 主快照携带分组与同场其他座位。座位快照不递归。 */
+  boss?: BossView;
+  teammates?: SimSnapshot[];
+  hp?: number;
   gameVersion: string | null;
   modeId: string | null;
   mapId: string | null;
@@ -972,16 +976,33 @@ export class LiveEngine {
 
   /**
    * 导出供外部无头战斗模拟器（Stronghold-Protocol）消费的完整战前状态快照。
-   * 仅支持 R1–R13 个人回合（可传 targetRound 预演 303 剧透波次，或传 seat 模拟队友）。
+   * 普通波次支持 303 预演，Boss 仅取当前回合已收到的 302 分组。
    */
   buildSimSnapshot(opts?: { seat?: number; targetRound?: number }): SimSnapshot | null {
-    const currentRound = this.state.round;
-    const round = opts?.targetRound ?? currentRound;
-    const maxNormal = this.enemyPoolModeInfo().normalMax;
-    if (!round || round < 1 || round > maxNormal) return null;
-    if (!this.state.mapId) return null;
-
+    const round = opts?.targetRound ?? this.state.round;
     const seat = opts?.seat ?? this.seatUsed;
+    if (round === 14 || round === 15) {
+      const boss = this.state.boss;
+      if (round !== this.state.round || !boss?.id || boss.round !== round) return null;
+      const seats = new Set(boss.groups.flatMap(g => g.seats));
+      if (seats.size && !seats.has(seat)) return null;
+      const snap = this.buildSeatSnapshot(seat, round, true);
+      if (!snap) return null;
+      snap.boss = structuredClone(boss);
+      snap.teammates = [];
+      for (const other of seats) {
+        if (other === seat) continue;
+        const mate = this.buildSeatSnapshot(other, round, true);
+        if (mate) snap.teammates.push(mate);
+      }
+      return snap;
+    }
+    if (!round || round < 1 || round > this.enemyPoolModeInfo().normalMax || !this.state.mapId) return null;
+    return this.buildSeatSnapshot(seat, round, false);
+  }
+
+  private buildSeatSnapshot(seat: number, round: number, boss: boolean): SimSnapshot | null {
+    const currentRound = this.state.round;
     const isSelf = seat === this.seatUsed;
     if (isSelf && !this.layoutKnown) return null;
 
@@ -995,7 +1016,7 @@ export class LiveEngine {
       : (this.state.wave?.round === round && this.state.wave.actions?.length
           ? this.state.wave.actions
           : (this.state.wavePlan.find((w) => w.round === round)?.actions ?? []));
-    if (!waveActions.length) return null;
+    if (!boss && !waveActions.length) return null;
 
     const seatLoadouts = this.playerLoadouts.get(seat) ?? [];
     const hasLoadouts = seatLoadouts.length > 0;
@@ -1146,6 +1167,7 @@ export class LiveEngine {
     const currentEnemyEffs = isFutureWave ? this.roundEnemyEffects.get(currentRound) : undefined;
 
     return {
+      ...(boss ? { hp: hpBySeat.get(seat) ?? 10 } : {}),
       gameVersion: this.state.gameVersion,
       modeId: this.state.modeId,
       mapId: this.state.mapId,
@@ -2085,7 +2107,8 @@ export class LiveEngine {
     this.damageTracker.rememberTeam(frame.data,players);
     const bossDetail=parseBossDetail(frame.data);
     if(bossDetail) {
-      const def=this.data.bosses.get(bossDetail.id), previous=this.state.boss;
+      const def=this.data.bosses.get(bossDetail.id);
+      const previous = this.state.boss?.round === round && this.state.boss.id === bossDetail.id ? this.state.boss : null;
       this.state.boss={...bossDetail,round,id:bossDetail.id,name:def?.name??bossDetail.id,enemyId:def?.enemyId??'',
         maxHp:bossDetail.hp===null?previous?.maxHp??null:Math.max(previous?.maxHp??0,bossDetail.hp)};
       this.damageTracker.ensure(round,frame.t,signal?.phase==='battle');

@@ -903,8 +903,12 @@ export function OverlayApp() {
               <>
                 <BossPredictWidget
                   state={state}
-                  hasR14Recap={phase === 'boss_prep' && state.round === 15 && hasR14Damage}
-                  onOpenR14Recap={() => setR14RecapMode('manual')}
+                  sim={sim}
+                  hasR14Recap={phase === 'boss_prep' && state.round === 15 && hasR14Damage && !prefs.disabledWidgets?.boss_damage}
+                  onOpenR14Recap={() => {
+                    setR14RecapMode('manual');
+                    syncDirectHoverRef.current(false);
+                  }}
                 />
                 {phase === 'boss_prep' && auraHint}
               </>,

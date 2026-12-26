@@ -9,6 +9,7 @@
  *   输出：
  *     { type: 'ready', spRoot: string }
  *     { type: 'result', id: number, result: SimResult }
+ *     { type: 'boss', id: number, boss: BossPrediction, partial: boolean }
  *     { type: 'error', id?: number, error: string }
  */
 
@@ -18,6 +19,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { activateVersion, runBossPrediction } from './sim-boss.mjs';
 import {
   resolveSpRoot,
   versionToSpId,
@@ -52,7 +54,6 @@ if (!fs.existsSync(path.join(spRoot, 'server', 'data.js'))) {
 const mods = await loadSimModules(spRoot);
 const {
   getVersionData,
-  setData,
   SimulationPool,
   DataSource,
   createBattleFromSpec,
@@ -64,9 +65,9 @@ const {
   isMember,
   tierOf,
   rowMates,
-  setGameData,
 } = mods;
-const { buildSpecFromSnapshot } = createSpecBuilder(mods);
+const builder = createSpecBuilder(mods);
+const { buildSpecFromSnapshot } = builder;
 const QUIET_LOGGER = { info() {}, warn() {}, error() {}, debug() {} };
 
 const poolSize = reqWorkers > 0
@@ -251,8 +252,7 @@ function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
   }
 
   // 构建零刷怪开局探针：完整执行部署、ADD_BOND 授予与 battleStart（applyStackMax），获取 100% 对齐模拟器的实例上限
-  setData(ctx.raw);
-  setGameData(ctx.raw);
+  activateVersion(ctx, mods);
   const battle = createBattleFromSpec({ ...spec, spawns: [] }, ctx.ds, { recordEvents: false, logger: QUIET_LOGGER });
   battle.start();
 
@@ -994,8 +994,7 @@ function analyzeLaneLayout(grid, groundRoutes, initialOps, expendableIds) {
  * 终版 6+1 根因：超时 / 后排先倒 / 前排被秒杀 / 奶量不足 / 被控制 / 漏怪（合并输出与阻挡不足） + 飞行怪独立判定。
  */
 export function diagnose(seedSpec, ctx, playerId, missed = new Set()) {
-  setData(ctx.raw);
-  setGameData(ctx.raw);
+  activateVersion(ctx, mods);
   const baseline = runLowDamageBaseline(seedSpec, ctx, playerId);
 
   const battle = createBattleFromSpec(seedSpec, ctx.ds, { recordEvents: false, logger: QUIET_LOGGER });
@@ -1453,12 +1452,20 @@ async function handleRun(msg) {
 
   const spVersion = versionToSpId(snapshot.gameVersion);
   const ctx = getVersionContext(spVersion);
-  const { spec, playerId, bountySpecs, spawns, scheduledCount, assumptions, unitMetaByUid } = buildSpecFromSnapshot(snapshot, ctx);
 
   const job = { handles: [], cancelled: false };
   activeJobs.set(id, job);
 
   try {
+    if (snapshot.round === 14 || snapshot.round === 15) {
+      await runBossPrediction(snapshot, ctx, mods, builder, {
+        cancelled: () => job.cancelled,
+        onResult: (boss, partial) => send({ type: 'boss', id, boss, partial }),
+      });
+      return;
+    }
+    activateVersion(ctx, mods);
+    const { spec, playerId, bountySpecs, spawns, scheduledCount, assumptions, unitMetaByUid } = buildSpecFromSnapshot(snapshot, ctx);
     const specFor = index => ({ ...spec, seed: (seedOffset + index + 1) * 1009 + snapshot.round * 37 + snapshot.seat });
     for (let index = 0; index < seeds; index++) {
       const seedSpec = specFor(index);
