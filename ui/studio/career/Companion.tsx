@@ -7,9 +7,9 @@ import type { UpdateState } from '../../../src/main/updater';
 import type { VideoPreferences, VideoPresetId } from '../../../src/live/video-prefs';
 import type { AppExternalLink, AppInfo, CaptureBackend, LiveWindowsResult, NicItem } from '../types';
 import { CollapseShortcut } from './CollapseShortcut';
+import { ExpandShortcut } from './ExpandShortcut';
 import { DataDirectory } from './DataDirectory';
 import { resolveUpdateNotesMarkdown } from '../components/UpdateNotesModal';
-import { PluginManagerSection } from '../settings/PluginManagerSection';
 
 import type { StudioPrefs } from '../../../src/main/studio-prefs';
 export interface CompanionProps {
@@ -404,10 +404,19 @@ export function Companion(props: CompanionProps) {
   );
 }
 
-/** 单页设置，四个分区。children 是最底部默认收起的森空岛战绩同步。 */
+const SETTINGS_TABS = [
+  { id: 'general', label: '常规与悬浮窗' },
+  { id: 'storage', label: '录像与数据' },
+  { id: 'about', label: '更新与关于' },
+] as const;
+type SettingsTabId = (typeof SETTINGS_TABS)[number]['id'];
+
+/** 3 分页轻导航设置页。children（森空岛战绩同步）保持挂载以确保总览自动读取已同步战绩。 */
 export function Settings({ children, ...props }: CompanionProps & { children?: ComponentChildren }) {
   const { prefs, update, appInfo, devFeatures, devMode, liveWinData, overlayStatus, overlayPrefs, videoPrefs, simPrefs } = props;
   const { onOverlayPrefsPatch, onSimPrefsPatch, onVideoPrefsPatch } = props;
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
+  const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
   const hasFfmpeg = liveWinData?.encoder !== 'mjpeg-avi';
   const [ffmpegCmdCopied, setFfmpegCmdCopied] = useState(false);
   const [appLinkError, setAppLinkError] = useState('');
@@ -434,296 +443,388 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
       void navigator.clipboard.writeText(cmd).then(done).catch(() => {});
     }
   };
+  const handleTabKeyDown = (e: KeyboardEvent, idx: number) => {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % SETTINGS_TABS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = SETTINGS_TABS.length - 1;
+    if (nextIdx < 0) return;
+    e.preventDefault();
+    const target = SETTINGS_TABS[nextIdx].id;
+    setActiveTab(target);
+    tabRefs.current[target]?.focus?.();
+  };
   const simEnabled = simPrefs?.enabled ?? true;
+  const expandHint = overlayPrefs?.expandShortcut === ''
+    ? '已禁用；可恢复默认 `（反引号）或改为其他安全键位。赛前切换 Ban 位，常规休整期展开/收起全波敌情'
+    : '默认 `（反引号）。适配无反引号键盘，赛前切换 Ban 位，常规休整期展开/收起全波敌情';
   return (
-    <div class="companion">
-      <section class="card settings-card" data-settings="capture">
-        <div class="settings-card-head">
-          <h2>抓包与监听</h2>
-        </div>
-        <CaptureRow {...props} title="抓包方式与默认网卡" />
-        <Row title="检测到游戏时自动开始" hint="自动识别游戏窗口，手动停止后本次不会重启。可能出现系统授权提示">
-          <Toggle label="检测到游戏时自动开始" checked={prefs.autoStart} change={(autoStart) => update({ autoStart })} />
-        </Row>
-        <Row title="开始监听后自动收进托盘" hint="监听成功后主窗口收到右下角托盘，方便直接切回游戏">
-          <Toggle
-            label="开始监听后自动收进托盘"
-            checked={prefs.hideOnStart}
-            change={(hideOnStart) => update({ hideOnStart })}
-          />
-        </Row>
-      </section>
-      <section class="card settings-card" data-settings="overlay">
-        <div class="settings-card-head">
-          <h2>悬浮窗与战前推演</h2>
-          {devMode && (
-            <button class="btn-ghost" onClick={overlayStatus?.preview ? props.onOverlayPreviewStop : props.onOverlayPreview}>
-              {overlayStatus?.preview ? '退出预览' : '预览悬浮窗'}
+    <div class="companion settings-tabbed">
+      <div class="settings-tabs" role="tablist" aria-label="设置分类">
+        {SETTINGS_TABS.map((tab, idx) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`settings-tab-${tab.id}`}
+              aria-selected={selected}
+              aria-controls={`settings-panel-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
+              data-settings-tab={tab.id}
+              class={'settings-tab' + (selected ? ' active' : '')}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+            >
+              {tab.label}
             </button>
-          )}
-        </div>
-        <Row title="收起悬浮窗" hint="仅保留顶部恢复按钮，监听、录包和对局跟踪继续运行">
-          <Toggle label="收起悬浮窗" checked={overlayPrefs?.collapsed ?? false}
-            change={(collapsed) => onOverlayPrefsPatch({ collapsed })} />
-        </Row>
-        <Row title="收起 / 恢复全局快捷键" hint="默认 F7。快捷键被占用时，可点顶部按钮恢复或更换组合">
-          <CollapseShortcut value={overlayPrefs?.collapseShortcut}
-            change={(collapseShortcut) => onOverlayPrefsPatch({ collapseShortcut })} />
-        </Row>
-        <Row title="窗口化外侧栏" hint="游戏窗口旁显示对局信息，全屏时使用顶栏">
-          <Toggle
-            label="窗口化外侧栏"
-            checked={overlayPrefs?.railEnabled ?? true}
-            change={(railEnabled) => onOverlayPrefsPatch({ railEnabled })}
-          />
-        </Row>
-        <Row title="重置悬浮窗布局" hint="组件找不到或位置错乱时使用。会恢复默认位置和棋盘校准，并重新显示已隐藏的组件">
-          <button
-            class="btn-ghost"
-            onClick={() => {
-              if (window.confirm('重置悬浮组件位置和棋盘校准，并重新显示已隐藏的组件？'))
-                void window.api?.overlayLayoutReset();
-            }}
-          >
-            重置布局
-          </button>
-        </Row>
-        <Row title="启用战前推演" hint="在战斗开始前模拟本轮战况">
-          <Toggle label="启用战前推演" checked={simEnabled} change={(enabled) => onSimPrefsPatch({ enabled })} />
-        </Row>
-        {simEnabled && (
-          <Row title="推演次数" hint="次数越多，结果越稳定，计算耗时也越长">
-            <div class="segmented">
-              {[6, 10, 20].map((n) => (
-                <button
-                  key={n}
-                  class={(simPrefs?.seeds ?? 10) === n ? 'active' : ''}
-                  onClick={() => onSimPrefsPatch({ seeds: n })}
-                >
-                  {n} 遍
-                </button>
-              ))}
-            </div>
+          );
+        })}
+      </div>
+
+      {/* Tab 1: 常规与悬浮窗 */}
+      <div
+        role="tabpanel"
+        id="settings-panel-general"
+        aria-labelledby="settings-tab-general"
+        data-settings-panel="general"
+        class="settings-tabpanel"
+        hidden={activeTab !== 'general'}
+      >
+        <section class="card settings-card" data-settings="capture">
+          <div class="settings-card-head">
+            <h2>抓包与监听</h2>
+          </div>
+          <CaptureRow {...props} title="抓包方式与默认网卡" />
+          <Row title="检测到游戏时自动开始" hint="自动识别游戏窗口，手动停止后本次不会重启。可能出现系统授权提示">
+            <Toggle label="检测到游戏时自动开始" checked={prefs.autoStart} change={(autoStart) => update({ autoStart })} />
           </Row>
-        )}
-      </section>
-      <section class="card settings-card" data-settings="review">
-        <div class="settings-card-head">
-          <h2>录像与复盘</h2>
-          <button class="btn-ghost" onClick={props.onOpenVideoDir}>
-            录像目录 ↗
-          </button>
-        </div>
-        <Row
-          title="同步录制游戏画面"
-          hint="主要用于调试与排错，日常游玩无需开启（关闭后仍完整保存对局记录，可用棋盘回放）"
-        >
-          <Toggle
-            label="同步录制游戏画面"
-            checked={videoPrefs?.enabled ?? false}
-            change={(enabled) => onVideoPrefsPatch({ enabled })}
-          />
-        </Row>
-        {videoPrefs?.enabled && (
-          <div class="setting-sub">
-            <Row title="录像画质" hint="越清晰，占用的硬盘和性能越多">
-              <select
-                class="st-select"
-                value={videoPrefs.preset}
-                onChange={(e) =>
-                  onVideoPrefsPatch({ preset: (e.target as HTMLSelectElement).value as VideoPresetId })
-                }
-              >
-                {hasFfmpeg ? (
-                  <>
-                    <option value="standard">标准（推荐）· 1280×720 · 20fps · 动态码率 ≤2.5M</option>
-                    <option value="high">高画质 · 1920×1080 · 30fps · 动态码率 ≤5M</option>
-                    <option value="dev">轻量 · 960×540 · 5fps · 动态码率 ≤1M</option>
-                    <option value="custom">自定义参数…</option>
-                  </>
-                ) : (
-                  <>
-                    <option value="standard">标准（推荐）· 1280×720 · 20fps（AVI，单局约 1–2 GB）</option>
-                    <option value="high">高画质 · 1920×1080 · 30fps（AVI，单局约 3–6 GB）</option>
-                    <option value="dev">轻量 · 960×540 · 5fps（AVI，体积最小）</option>
-                    <option value="custom">自定义参数…</option>
-                  </>
-                )}
-              </select>
-            </Row>
-            <Row title="采集方式" hint="一般用窗口直采。切换窗口时鼠标卡顿，可改用屏幕截取">
-              <select
-                class="st-select"
-                value={videoPrefs.captureMethod ?? 'auto'}
-                onChange={(e) =>
-                  onVideoPrefsPatch({
-                    captureMethod: (e.target as HTMLSelectElement).value as 'auto' | 'ScreenDC',
-                  })
-                }
-                title="WGC 窗口直采防遮挡；如遇 N 卡高刷屏切窗鼠标卡顿可切为屏幕区域截取"
-              >
-                <option value="auto">窗口直采 WGC（防遮挡，推荐）</option>
-                <option value="ScreenDC">屏幕区域截取（不卡鼠标，会被前置窗遮挡）</option>
-              </select>
-            </Row>
-            {videoPrefs.preset === 'custom' && (
-              <div class="st-cfg-grid video-option">
-                <label class="st-cfg-field">
-                  宽度(0=原始)
-                  <input
-                    class="st-input"
-                    type="number"
-                    min={0}
-                    max={3840}
-                    step={16}
-                    value={videoPrefs.width}
-                    onChange={(e) =>
-                      onVideoPrefsPatch({
-                        preset: 'custom',
-                        width: Number((e.target as HTMLInputElement).value),
-                      })
-                    }
-                  />
-                </label>
-                <label class="st-cfg-field">
-                  高度(0=原始)
-                  <input
-                    class="st-input"
-                    type="number"
-                    min={0}
-                    max={2160}
-                    step={16}
-                    value={videoPrefs.height}
-                    onChange={(e) =>
-                      onVideoPrefsPatch({
-                        preset: 'custom',
-                        height: Number((e.target as HTMLInputElement).value),
-                      })
-                    }
-                  />
-                </label>
-                <label class="st-cfg-field">
-                  帧率 / 码率(kbps)
-                  <div style={{ display: 'flex', gap: '4px' }}>
-                    <input
-                      class="st-input"
-                      type="number"
-                      min={1}
-                      max={60}
-                      value={videoPrefs.fps}
-                      onChange={(e) =>
-                        onVideoPrefsPatch({
-                          preset: 'custom',
-                          fps: Number((e.target as HTMLInputElement).value),
-                        })
-                      }
-                    />
-                    <input
-                      class="st-input"
-                      type="number"
-                      min={500}
-                      max={25000}
-                      step={500}
-                      value={videoPrefs.bitrateKbps}
-                      onChange={(e) =>
-                        onVideoPrefsPatch({
-                          preset: 'custom',
-                          bitrateKbps: Number((e.target as HTMLInputElement).value),
-                        })
-                      }
-                    />
-                  </div>
-                </label>
-              </div>
-            )}
-            {!hasFfmpeg && (
-              <div class="st-live-msg is-warn st-ffmpeg-tip">
-                <div>
-                  未检测到 FFmpeg，当前将回退为 AVI (MJPEG) 格式，无帧间压缩且体积较大（高画质单局可达数 GB），建议优先选「标准」或「轻量」。如需 MP4 小体积录制，可在 Windows 终端运行以下命令安装，完成后重启本软件即可自动识别：
-                </div>
-                <div class="st-ffmpeg-cmd-row">
-                  <code class="mono">winget install Gyan.FFmpeg</code>
-                  <button type="button" class="btn-ghost" onClick={copyFfmpegCmd}>
-                    {ffmpegCmdCopied ? '已复制 ✓' : '复制命令'}
-                  </button>
-                </div>
-              </div>
+          <Row title="开始监听后自动收进托盘" hint="监听成功后主窗口收到右下角托盘，方便直接切回游戏">
+            <Toggle
+              label="开始监听后自动收进托盘"
+              checked={prefs.hideOnStart}
+              change={(hideOnStart) => update({ hideOnStart })}
+            />
+          </Row>
+        </section>
+        <section class="card settings-card" data-settings="overlay">
+          <div class="settings-card-head">
+            <h2>悬浮窗与战前推演</h2>
+            {devMode && (
+              <button class="btn-ghost" onClick={overlayStatus?.preview ? props.onOverlayPreviewStop : props.onOverlayPreview}>
+                {overlayStatus?.preview ? '退出预览' : '预览悬浮窗'}
+              </button>
             )}
           </div>
-        )}
-        <Row title="一局结束后自动弹出复盘" hint="正在回放、编辑攻略或已开新局时不打断。关闭时只在主界面提示">
-          <Toggle label="一局结束后自动弹出复盘" checked={prefs.autoOpen} change={(autoOpen) => update({ autoOpen })} />
-        </Row>
-      </section>
-      <PluginManagerSection />
-      <section class="card settings-card" data-settings="data">
-        <div class="settings-card-head">
-          <h2>数据与关于</h2>
-          <span class="setting-desc" title={appInfo?.spSource}>
-            Arknights Live v{appInfo?.version ?? '—'}
-            {devFeatures && ' · 开发版'}
-            {appInfo?.spCommit && ' · 模拟器 ' + appInfo.spCommit.slice(0, 7)}
-          </span>
-        </div>
-        <UpdateSettingsRow
-          state={props.updateState?.repair ? null : props.updateState}
-          repairBusy={Boolean(props.updateState?.repair && ['checking', 'downloading', 'ready', 'applying'].includes(props.updateState.status))}
-          applyError={props.updateApplyError}
-          currentVersion={appInfo?.version}
-          onCheck={props.onUpdateCheck}
-          onDownload={props.onUpdateDownload}
-          onCancel={props.onUpdateCancel}
-          onApply={props.onUpdateApply}
-          onOpenUrl={props.onUpdateOpenUrl}
-          onOpenNotes={props.onOpenUpdateNotes}
-        />
-        <Row title="修复安装文件" hint={repairView(props.updateState, props.updateApplyError).hint || '检查并补齐缺失或损坏的文件，保留对局记录和设置'}>
-          <RepairButton {...props} />
-        </Row>
-        <Row title="生涯统计" hint="重新扫描本地记录并重算摘要，保留原始文件">
-          <button class="btn-ghost" data-rebuild onClick={props.rebuild}>
-            重建统计
-          </button>
-        </Row>
-        <DataDirectory listening={props.listening} />
-        <Row title="本地文件" hint="查看对局记录、程序文件与运行日志">
-          <button class="btn-ghost" onClick={props.onOpenDataDir}>
-            数据目录 ↗
-          </button>
-          <button class="btn-ghost" onClick={props.onOpenAppDir}>
-            程序目录 ↗
-          </button>
-          <button class="btn-ghost" onClick={props.onOpenLogsDir}>
-            日志目录 ↗
-          </button>
-        </Row>
-        <Row title="项目与反馈" hint="查看源代码与使用说明，或前往 GitHub 提交问题与建议" error={appLinkError}>
-          <button
-            type="button"
-            class="btn-ghost"
-            data-app-link="source"
-            title="在系统浏览器中打开"
-            onClick={() => openAppLink('source')}
-          >
-            查看源代码 ↗
-          </button>
-          <button
-            type="button"
-            class="btn-ghost"
-            data-app-link="issues"
-            title="在系统浏览器中打开"
-            onClick={() => openAppLink('issues')}
-          >
-            问题反馈 ↗
-          </button>
-        </Row>
-        {devFeatures && (
-          <Row title="开发者模式" hint="显示攻略中心、演示预览、悬浮窗预览和原始收包信息">
-            <Toggle label="开发者模式" checked={devMode} change={props.onToggleDevMode} />
+          <Row title="收起悬浮窗" hint="仅保留顶部恢复按钮，监听、录包和对局跟踪继续运行">
+            <Toggle label="收起悬浮窗" checked={overlayPrefs?.collapsed ?? false}
+              change={(collapsed) => onOverlayPrefsPatch({ collapsed })} />
           </Row>
-        )}
-        {children}
-      </section>
+          <Row title="收起 / 恢复全局快捷键" hint="默认 F7。快捷键被占用时，可点顶部按钮恢复或更换组合">
+            <CollapseShortcut
+              value={overlayPrefs?.collapseShortcut}
+              conflictWith={overlayPrefs?.expandShortcut}
+              change={(collapseShortcut) => onOverlayPrefsPatch({ collapseShortcut })}
+            />
+          </Row>
+          <Row title="展开敌情 / Ban 位快捷键" hint={expandHint}>
+            <ExpandShortcut
+              value={overlayPrefs?.expandShortcut}
+              conflictWith={overlayPrefs?.collapseShortcut}
+              change={(expandShortcut) => onOverlayPrefsPatch({ expandShortcut })}
+            />
+          </Row>
+          <Row title="窗口化外侧栏" hint="游戏窗口旁显示对局信息，全屏时使用顶栏">
+            <Toggle
+              label="窗口化外侧栏"
+              checked={overlayPrefs?.railEnabled ?? true}
+              change={(railEnabled) => onOverlayPrefsPatch({ railEnabled })}
+            />
+          </Row>
+          <Row title="重置悬浮窗布局" hint="组件找不到或位置错乱时使用。会恢复默认位置和棋盘校准，并重新显示已隐藏的组件">
+            <button
+              class="btn-ghost"
+              onClick={() => {
+                if (window.confirm('重置悬浮组件位置和棋盘校准，并重新显示已隐藏的组件？'))
+                  void window.api?.overlayLayoutReset();
+              }}
+            >
+              重置布局
+            </button>
+          </Row>
+          <Row title="启用战前推演" hint="在战斗开始前模拟本轮战况">
+            <Toggle label="启用战前推演" checked={simEnabled} change={(enabled) => onSimPrefsPatch({ enabled })} />
+          </Row>
+          {simEnabled && (
+            <Row title="推演次数" hint="次数越多，结果越稳定，计算耗时也越长">
+              <div class="segmented">
+                {[6, 10, 20].map((n) => (
+                  <button
+                    key={n}
+                    class={(simPrefs?.seeds ?? 10) === n ? 'active' : ''}
+                    onClick={() => onSimPrefsPatch({ seeds: n })}
+                  >
+                    {n} 遍
+                  </button>
+                ))}
+              </div>
+            </Row>
+          )}
+        </section>
+      </div>
+
+      {/* Tab 2: 录像与数据 */}
+      <div
+        role="tabpanel"
+        id="settings-panel-storage"
+        aria-labelledby="settings-tab-storage"
+        data-settings-panel="storage"
+        class="settings-tabpanel"
+        hidden={activeTab !== 'storage'}
+      >
+        <section class="card settings-card" data-settings="review">
+          <div class="settings-card-head">
+            <h2>录像与复盘</h2>
+            <button class="btn-ghost" onClick={props.onOpenVideoDir}>
+              录像目录 ↗
+            </button>
+          </div>
+          <Row
+            title="同步录制游戏画面"
+            hint="主要用于调试与排错，日常游玩无需开启（关闭后仍完整保存对局记录，可用棋盘回放）"
+          >
+            <Toggle
+              label="同步录制游戏画面"
+              checked={videoPrefs?.enabled ?? false}
+              change={(enabled) => onVideoPrefsPatch({ enabled })}
+            />
+          </Row>
+          {videoPrefs?.enabled && (
+            <div class="setting-sub">
+              <Row title="录像画质" hint="越清晰，占用的硬盘和性能越多">
+                <select
+                  class="st-select"
+                  value={videoPrefs.preset}
+                  onChange={(e) =>
+                    onVideoPrefsPatch({ preset: (e.target as HTMLSelectElement).value as VideoPresetId })
+                  }
+                >
+                  {hasFfmpeg ? (
+                    <>
+                      <option value="standard">标准（推荐）· 1280×720 · 20fps · 动态码率 ≤2.5M</option>
+                      <option value="high">高画质 · 1920×1080 · 30fps · 动态码率 ≤5M</option>
+                      <option value="dev">轻量 · 960×540 · 5fps · 动态码率 ≤1M</option>
+                      <option value="custom">自定义参数…</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="standard">标准（推荐）· 1280×720 · 20fps（AVI，单局约 1–2 GB）</option>
+                      <option value="high">高画质 · 1920×1080 · 30fps（AVI，单局约 3–6 GB）</option>
+                      <option value="dev">轻量 · 960×540 · 5fps（AVI，体积最小）</option>
+                      <option value="custom">自定义参数…</option>
+                    </>
+                  )}
+                </select>
+              </Row>
+              <Row title="采集方式" hint="一般用窗口直采。切换窗口时鼠标卡顿，可改用屏幕截取">
+                <select
+                  class="st-select"
+                  value={videoPrefs.captureMethod ?? 'auto'}
+                  onChange={(e) =>
+                    onVideoPrefsPatch({
+                      captureMethod: (e.target as HTMLSelectElement).value as 'auto' | 'ScreenDC',
+                    })
+                  }
+                  title="WGC 窗口直采防遮挡；如遇 N 卡高刷屏切窗鼠标卡顿可切为屏幕区域截取"
+                >
+                  <option value="auto">窗口直采 WGC（防遮挡，推荐）</option>
+                  <option value="ScreenDC">屏幕区域截取（不卡鼠标，会被前置窗遮挡）</option>
+                </select>
+              </Row>
+              {videoPrefs.preset === 'custom' && (
+                <div class="st-cfg-grid video-option">
+                  <label class="st-cfg-field">
+                    宽度(0=原始)
+                    <input
+                      class="st-input"
+                      type="number"
+                      min={0}
+                      max={3840}
+                      step={16}
+                      value={videoPrefs.width}
+                      onChange={(e) =>
+                        onVideoPrefsPatch({
+                          preset: 'custom',
+                          width: Number((e.target as HTMLInputElement).value),
+                        })
+                      }
+                    />
+                  </label>
+                  <label class="st-cfg-field">
+                    高度(0=原始)
+                    <input
+                      class="st-input"
+                      type="number"
+                      min={0}
+                      max={2160}
+                      step={16}
+                      value={videoPrefs.height}
+                      onChange={(e) =>
+                        onVideoPrefsPatch({
+                          preset: 'custom',
+                          height: Number((e.target as HTMLInputElement).value),
+                        })
+                      }
+                    />
+                  </label>
+                  <label class="st-cfg-field">
+                    帧率 / 码率(kbps)
+                    <div style={{ display: 'flex', gap: '4px' }}>
+                      <input
+                        class="st-input"
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={videoPrefs.fps}
+                        onChange={(e) =>
+                          onVideoPrefsPatch({
+                            preset: 'custom',
+                            fps: Number((e.target as HTMLInputElement).value),
+                          })
+                        }
+                      />
+                      <input
+                        class="st-input"
+                        type="number"
+                        min={500}
+                        max={25000}
+                        step={500}
+                        value={videoPrefs.bitrateKbps}
+                        onChange={(e) =>
+                          onVideoPrefsPatch({
+                            preset: 'custom',
+                            bitrateKbps: Number((e.target as HTMLInputElement).value),
+                          })
+                        }
+                      />
+                    </div>
+                  </label>
+                </div>
+              )}
+              {!hasFfmpeg && (
+                <div class="st-live-msg is-warn st-ffmpeg-tip">
+                  <div>
+                    未检测到 FFmpeg，当前将回退为 AVI (MJPEG) 格式，无帧间压缩且体积较大（高画质单局可达数 GB），建议优先选「标准」或「轻量」。如需 MP4 小体积录制，可在 Windows 终端运行以下命令安装，完成后重启本软件即可自动识别：
+                  </div>
+                  <div class="st-ffmpeg-cmd-row">
+                    <code class="mono">winget install Gyan.FFmpeg</code>
+                    <button type="button" class="btn-ghost" onClick={copyFfmpegCmd}>
+                      {ffmpegCmdCopied ? '已复制 ✓' : '复制命令'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          <Row title="一局结束后自动弹出复盘" hint="正在回放、编辑攻略或已开新局时不打断。关闭时只在主界面提示">
+            <Toggle label="一局结束后自动弹出复盘" checked={prefs.autoOpen} change={(autoOpen) => update({ autoOpen })} />
+          </Row>
+        </section>
+        <section class="card settings-card" data-settings="data">
+          <div class="settings-card-head">
+            <h2>数据与目录</h2>
+          </div>
+          <Row title="生涯统计" hint="重新扫描本地记录并重算摘要，保留原始文件">
+            <button class="btn-ghost" data-rebuild onClick={props.rebuild}>
+              重建统计
+            </button>
+          </Row>
+          <DataDirectory listening={props.listening} />
+          <Row title="本地文件" hint="查看对局记录、程序文件与运行日志">
+            <button class="btn-ghost" onClick={props.onOpenDataDir}>
+              数据目录 ↗
+            </button>
+            <button class="btn-ghost" onClick={props.onOpenAppDir}>
+              程序目录 ↗
+            </button>
+            <button class="btn-ghost" onClick={props.onOpenLogsDir}>
+              日志目录 ↗
+            </button>
+          </Row>
+        </section>
+      </div>
+
+      {/* Tab 3: 更新与关于 */}
+      <div
+        role="tabpanel"
+        id="settings-panel-about"
+        aria-labelledby="settings-tab-about"
+        data-settings-panel="about"
+        class="settings-tabpanel"
+        hidden={activeTab !== 'about'}
+      >
+        <section class="card settings-card" data-settings="update">
+          <div class="settings-card-head">
+            <h2>软件更新与修复</h2>
+            <span class="setting-desc" title={appInfo?.spSource}>
+              Arknights Live v{appInfo?.version ?? '—'}
+              {devFeatures && ' · 开发版'}
+              {appInfo?.spCommit && ' · 模拟器 ' + appInfo.spCommit.slice(0, 7)}
+            </span>
+          </div>
+          <UpdateSettingsRow
+            state={props.updateState?.repair ? null : props.updateState}
+            repairBusy={Boolean(props.updateState?.repair && ['checking', 'downloading', 'ready', 'applying'].includes(props.updateState.status))}
+            applyError={props.updateApplyError}
+            currentVersion={appInfo?.version}
+            onCheck={props.onUpdateCheck}
+            onDownload={props.onUpdateDownload}
+            onCancel={props.onUpdateCancel}
+            onApply={props.onUpdateApply}
+            onOpenUrl={props.onUpdateOpenUrl}
+            onOpenNotes={props.onOpenUpdateNotes}
+          />
+          <Row title="修复安装文件" hint={repairView(props.updateState, props.updateApplyError).hint || '检查并补齐缺失或损坏的文件，保留对局记录和设置'}>
+            <RepairButton {...props} />
+          </Row>
+        </section>
+        <section class="card settings-card" data-settings="about">
+          <div class="settings-card-head">
+            <h2>项目与高级</h2>
+          </div>
+          <Row title="项目与反馈" hint="查看源代码与使用说明，或前往 GitHub 提交问题与建议" error={appLinkError}>
+            <button
+              type="button"
+              class="btn-ghost"
+              data-app-link="source"
+              title="在系统浏览器中打开"
+              onClick={() => openAppLink('source')}
+            >
+              查看源代码 ↗
+            </button>
+            <button
+              type="button"
+              class="btn-ghost"
+              data-app-link="issues"
+              title="在系统浏览器中打开"
+              onClick={() => openAppLink('issues')}
+            >
+              问题反馈 ↗
+            </button>
+          </Row>
+          {devFeatures && (
+            <Row title="开发者模式" hint="显示攻略中心、演示预览、悬浮窗预览和原始收包信息">
+              <Toggle label="开发者模式" checked={devMode} change={props.onToggleDevMode} />
+            </Row>
+          )}
+          {children}
+        </section>
+      </div>
     </div>
   );
 }

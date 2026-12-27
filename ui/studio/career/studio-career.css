@@ -150,6 +150,23 @@
   .setting-sub .st-cfg-grid {margin:0;padding:12px 18px;}
   .setting-sub .st-live-msg {margin:0 18px 12px;}
   .settings-pane {scrollbar-gutter:stable;}
+  .settings-tabs {display:flex;align-items:stretch;gap:4px;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none;}
+  .settings-tabs::-webkit-scrollbar {display:none;}
+  .settings-tab {flex:none;position:relative;padding:8px 14px 10px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;transition:color var(--dur) var(--ease),border-color var(--dur) var(--ease);}
+  .settings-tab:hover {color:var(--text-2);}
+  .settings-tab.active {color:var(--text);font-weight:600;border-bottom-color:var(--accent);}
+  .settings-tab:focus-visible {outline:1px solid var(--accent);outline-offset:-2px;}
+  .settings-tabpanel {display:flex;flex-direction:column;gap:18px;}
+  .shortcut-editor {display:flex;flex-direction:column;align-items:flex-end;gap:5px;min-width:0;width:100%;}
+  .shortcut-controls {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;width:100%;}
+  .shortcut-controls .st-select {flex:0 1 auto;min-width:104px;max-width:185px;}
+  .shortcut-error {font-size:11.5px;color:var(--loss);line-height:1.35;text-align:right;}
+  @media (max-width:720px) {
+    .companion .setting-control:has(select) {width:100%;}
+    .shortcut-editor {align-items:flex-start;}
+    .shortcut-controls {justify-content:flex-start;}
+    .shortcut-error {text-align:left;}
+  }
   .account .btn-accent:disabled {opacity:.45;cursor:default;}
   .settings-error {margin:0;font-size:12.5px;color:var(--loss);}
   .account .setting-control {width:58%;justify-content:flex-end;}

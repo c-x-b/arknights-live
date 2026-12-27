@@ -1,4 +1,4 @@
-import { normalizeCollapseShortcut } from '../engine/collapse-shortcut';
+import { resolveOverlayShortcuts } from '../engine/collapse-shortcut';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -23,6 +23,7 @@ export interface OverlayPreferences {
   railEnabled: boolean;
   collapsed: boolean;
   collapseShortcut: string;
+  expandShortcut: string;
   themeOverride: OverlayThemeOverride;
   /** 面板底色的不透明度：0 只剩文字与图标，1 完全不透明；null 用各面板的原始设计值。 */
   panelOpacity: number | null;
@@ -67,6 +68,7 @@ export const DEFAULT_OVERLAY_PREFERENCES: OverlayPreferences = {
   railEnabled: true,
   collapsed: false,
   collapseShortcut: 'F7',
+  expandShortcut: '`',
   themeOverride: 'hybrid',
   panelOpacity: null,
   disabledWidgets: {},
@@ -165,10 +167,17 @@ export function normalizeOverlayPreferences(
   }
   migrateBossDamagePhaseMap(scaleOverrides);
 
+  const shortcuts = resolveOverlayShortcuts(
+    obj.collapseShortcut,
+    obj.expandShortcut,
+    base.collapseShortcut,
+    base.expandShortcut,
+  );
   return {
     enabled: typeof obj.enabled === 'boolean' ? obj.enabled : base.enabled,
     collapsed: typeof obj.collapsed === 'boolean' ? obj.collapsed : base.collapsed,
-    collapseShortcut: normalizeCollapseShortcut(obj.collapseShortcut) ?? base.collapseShortcut,
+    collapseShortcut: shortcuts.collapseShortcut,
+    expandShortcut: shortcuts.expandShortcut,
     railEnabled: typeof obj.railEnabled === 'boolean' ? obj.railEnabled : base.railEnabled,
     themeOverride,
     panelOpacity,

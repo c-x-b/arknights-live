@@ -27,6 +27,7 @@ import {
   npcapPresent,
 } from './capture';
 import { MatchHealth, countTcp, tcpCounts } from './capture-health';
+import { encodeForegroundFlag } from '../engine/collapse-shortcut';
 import { PcapngTail } from './pcapng-tail';
 import { FlowEvent, FlowTracker } from './flows';
 import { BattleLifecycleDetector, LifecycleOptions } from './lifecycle';
@@ -144,7 +145,9 @@ export class LiveSession extends EventEmitter {
   private hotkeyPartial = '';
   private captureHotkeysReady = false;
   private captureCollapseReady = false;
+  private captureExpandReady = false;
   private collapseBinding = 0;
+  private expandBinding = 0;
   private tail: PcapngTail | null = null;
   private flows = new FlowTracker(DEFAULT_BATTLE_PORTS);
   private roomFlows: FlowTracker | null = new FlowTracker(DEFAULT_ROOM_PORTS);
@@ -424,7 +427,9 @@ export class LiveSession extends EventEmitter {
     const elevated = typeof checkProcessElevated === 'function' ? await checkProcessElevated(builtinExe) : false;
     this.captureHotkeysReady = false;
     this.captureCollapseReady = false;
+    this.captureExpandReady = false;
     this.collapseBinding = 0;
+    this.expandBinding = 0;
     this.capture = new LiveCapture({
       dir: this.captureDir,
       tag: this.tag,
@@ -482,6 +487,7 @@ export class LiveSession extends EventEmitter {
       });
       runningDetail = runningSt.detail || '';
       this.captureCollapseReady = runningSt.collapseHotkey === true;
+      this.captureExpandReady = runningSt.expandHotkey === true;
       this.detectedLoopbackKind = runningSt.loopback ?? null;
       this.detectedLocalProxy = runningSt.localProxy ?? null;
       const actualBackend = /backend=etw\b/i.test(runningDetail)
@@ -545,12 +551,26 @@ export class LiveSession extends EventEmitter {
     return this.hasElevatedHotkeys() && this.captureCollapseReady;
   }
 
+  /** 支持自定义展开敌情 / Ban 位快捷键的提权桥能力位。 */
+  hasElevatedExpand(): boolean {
+    return this.hasElevatedHotkeys() && this.captureExpandReady;
+  }
+
   /** 仅游戏或悬浮层在前台时注册，失焦、进入预览或停止时释放。 */
-  setForegroundCapture(active: boolean, accelerator = 'F7'): void {
+  setForegroundCapture(active: boolean, accelerator = 'F7', expandAccelerator?: string): void {
     if (!this.capture || typeof this.capture.setForegroundCapture !== 'function') return;
-    this.collapseBinding = this.capture.setForegroundCapture(
-      Boolean(active) && !this.stopping, this.hasElevatedCollapse() ? accelerator : '',
-    );
+    const on = Boolean(active) && !this.stopping;
+    if (!on) {
+      this.collapseBinding = 0;
+      this.expandBinding = 0;
+      this.capture.setForegroundCapture(false);
+      return;
+    }
+    const effCollapse = this.hasElevatedCollapse() ? accelerator : '';
+    const effExpand = this.hasElevatedExpand() ? (expandAccelerator ?? '`') : undefined;
+    const encoded = encodeForegroundFlag(effCollapse, effExpand);
+    this.collapseBinding = this.capture.setForegroundCapture(true, effCollapse, effExpand);
+    this.expandBinding = this.hasElevatedExpand() ? encoded.expandBinding : 0;
   }
 
   /** 通知提权热键桥动态注册/注销 Escape（仅在悬浮层展开下拉栏/弹窗/解锁态时开启）。 */
@@ -590,6 +610,7 @@ export class LiveSession extends EventEmitter {
         try {
           const ev = JSON.parse(line) as { k?: string; fg?: string; t?: number; binding?: number };
           if (ev.k === 'Collapse' && (!this.collapseBinding || ev.binding !== this.collapseBinding)) continue;
+          if (ev.k === '`' && this.captureExpandReady && (!this.expandBinding || ev.binding !== this.expandBinding)) continue;
           if (typeof ev.k === 'string' && ev.k) {
             this.emit('hotkey', {
               key: ev.k,

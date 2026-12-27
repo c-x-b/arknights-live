@@ -670,7 +670,11 @@ function safeUnregisterShortcut(accel: string): void {
 const collapseHotkey = new CollapseHotkey(safeRegisterShortcut, safeUnregisterShortcut, () => {
   if (overlayController?.isForegroundActive()) overlayController.toggleCollapsed();
 });
+const expandHotkey = new CollapseHotkey(safeRegisterShortcut, safeUnregisterShortcut, () => {
+  if (overlayController?.isForegroundActive()) overlayController.toggleWavePlanExpand('hotkey');
+});
 let lastCollapseShortcut = '';
+let lastExpandShortcut = '`';
 let hotkeyRetryTimer: NodeJS.Timeout | null = null;
 
 function clearHotkeyRetry(): void {
@@ -688,20 +692,26 @@ function syncManagedHotkeys(retryAttempt = 0): void {
   const hasElevated = Boolean(live && live.hasElevatedHotkeys());
   const useElevated = hasElevated && !inPreview;
 
-  const shortcut = overlayController?.getPreferences().collapseShortcut ?? '';
+  const prefs = overlayController?.getPreferences();
+  const shortcut = prefs?.collapseShortcut ?? '';
+  const expandShortcut = prefs?.expandShortcut ?? '`';
   lastCollapseShortcut = shortcut;
+  lastExpandShortcut = expandShortcut;
   const nativeCollapse = useElevated && live!.hasElevatedCollapse();
-  // 开发预览没有游戏窗口采样，切出应用时也要交还收起键。
-  const collapseActive = fgActive && !nativeCollapse && (!inPreview || Boolean(BrowserWindow.getFocusedWindow()));
+  const nativeExpand = useElevated && live!.hasElevatedExpand();
+  // 开发预览没有游戏窗口采样，切出应用时也要交还自定义快捷键。
+  const previewFocused = !inPreview || Boolean(BrowserWindow.getFocusedWindow());
+  const collapseActive = fgActive && !nativeCollapse && previewFocused;
+  const expandActive = fgActive && (!nativeExpand ? (!useElevated || expandShortcut !== '`') : false) && previewFocused;
   let anyFailed = !collapseHotkey.sync(collapseActive ? shortcut : '');
+  if (!expandHotkey.sync(expandActive ? expandShortcut : '')) anyFailed = true;
 
   if (useElevated) {
     safeUnregisterShortcut('F8');
     safeUnregisterShortcut('F9');
     safeUnregisterShortcut('F10');
-    safeUnregisterShortcut('`');
     safeUnregisterShortcut('Escape');
-    live!.setForegroundCapture?.(fgActive, shortcut);
+    live!.setForegroundCapture?.(fgActive, shortcut, expandShortcut);
     live!.setEscapeCapture?.(escActive);
     return;
   }
@@ -732,13 +742,6 @@ function syncManagedHotkeys(retryAttempt = 0): void {
       anyFailed = true;
     }
     if (
-      !safeRegisterShortcut('`', () => {
-        overlayController?.toggleWavePlanExpand('hotkey');
-      })
-    ) {
-      anyFailed = true;
-    }
-    if (
       !safeRegisterShortcut('F10', () => {
         overlayController?.toggleDrawer('hotkey');
       })
@@ -747,7 +750,6 @@ function syncManagedHotkeys(retryAttempt = 0): void {
     }
   } else {
     safeUnregisterShortcut('F9');
-    safeUnregisterShortcut('`');
     safeUnregisterShortcut('F10');
   }
 
@@ -992,7 +994,7 @@ app.whenReady().then(() => {
       refreshTrayMenu();
     },
     onPreferencesChanged: (p) => {
-      if (lastCollapseShortcut !== p.collapseShortcut) syncManagedHotkeys();
+      if (lastCollapseShortcut !== p.collapseShortcut || lastExpandShortcut !== p.expandShortcut) syncManagedHotkeys();
       if (win && !win.isDestroyed()) win.webContents.send('overlay:prefs', p);
     },
     onF8Mark: () => {
@@ -1745,6 +1747,9 @@ app.whenReady().then(() => {
     });
     session.on('hotkey', (ev: { key: string; fg: string }) => {
       if (live !== session) return;
+      if (ev.key === '`' && !session.hasElevatedExpand() && overlayController?.getPreferences().expandShortcut !== '`') {
+        return;
+      }
       if (overlayController?.isActive()) {
         overlayController.handleElevatedHotkey(ev.key, ev.fg);
       } else if (ev.key === 'F8') {
@@ -2000,7 +2005,10 @@ app.whenReady().then(() => {
   syncManagedHotkeys();
 
   app.on('browser-window-blur', () => {
-    if (overlayController?.isPreviewMode()) collapseHotkey.sync('');
+    if (overlayController?.isPreviewMode()) {
+      collapseHotkey.sync('');
+      expandHotkey.sync('');
+    }
   });
   app.on('browser-window-focus', () => {
     if (overlayController?.isPreviewMode()) syncManagedHotkeys();

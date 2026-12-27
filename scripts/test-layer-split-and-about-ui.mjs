@@ -25,6 +25,7 @@ const { outputFiles } = buildSync({
       export { CapBoostBadge, CapSplitBadge, LiveLayers } from './ui/shared/SimInsights';
       export { SimPredictWidget } from './ui/overlay/widgets/SimPredictWidget';
       export { Settings } from './ui/studio/career/Companion';
+      export { PluginManagerSection } from './ui/studio/settings/PluginManagerSection';
     `,
   },
 });
@@ -51,7 +52,7 @@ new Function('module', 'require', 'window', 'navigator', outputFiles[0].text)(
   { api: {} },
   {},
 );
-const { formatCapBonds, CapBoostBadge, CapSplitBadge, SimPredictWidget, LiveLayers, Settings } = mod.exports;
+const { formatCapBonds, CapBoostBadge, CapSplitBadge, SimPredictWidget, LiveLayers, Settings, PluginManagerSection } = mod.exports;
 
 function flatten(node) {
   if (Array.isArray(node)) return node.flatMap(flatten);
@@ -262,7 +263,7 @@ let nextHandler = async (target) => {
   opened.push(target);
   return true;
 };
-const renderSettings = () => {
+const renderSettings = (children) => {
   cursor = 0;
   return Settings({
     prefs: { autoStart: false, closeToTray: false, autoOpen: false },
@@ -316,6 +317,7 @@ const renderSettings = () => {
     onDismissUpdateError() {},
     devMode: false,
     onToggleDevMode() {},
+    children,
   });
 };
 
@@ -375,4 +377,53 @@ resolveA(false);
 await settle();
 assert.equal(alertOf(renderSettings()), undefined, '旧请求失败不得覆盖最新成功请求');
 
-console.log('PASS Issue #15 & #16 UI: 多盟约分计角标、实时叠层、wire 校验与设置外链按钮');
+// 5) REQ-039: Settings 3 分页切换、键盘导航、分区归属与 Account children 保持挂载
+slots = [];
+const mockAccount = { type: 'account-sentinel', props: { 'data-account': '1' } };
+let sTree = flatten(renderSettings(mockAccount));
+const getTabs = (t) => t.filter((n) => n?.type === 'button' && n.props?.role === 'tab');
+const getPanel = (t, id) => t.find((n) => n?.props?.role === 'tabpanel' && n.props?.['data-settings-panel'] === id);
+const getSectionPanel = (t, sec) =>
+  ['general', 'storage', 'about'].find((id) => flatten(getPanel(t, id)).some((n) => n?.props?.['data-settings'] === sec));
+
+assert.deepEqual(getTabs(sTree).map((b) => textOf(b)), ['常规与悬浮窗', '录像与数据', '更新与关于']);
+assert.equal(sTree.filter((n) => n?.type === PluginManagerSection).length, 0, '设置页不再包含 PluginManagerSection');
+assert.equal(getSectionPanel(sTree, 'capture'), 'general');
+assert.equal(getSectionPanel(sTree, 'overlay'), 'general');
+assert.equal(getSectionPanel(sTree, 'review'), 'storage');
+assert.equal(getSectionPanel(sTree, 'data'), 'storage');
+assert.equal(getSectionPanel(sTree, 'update'), 'about');
+assert.equal(getSectionPanel(sTree, 'about'), 'about');
+assert.ok(flatten(getPanel(sTree, 'about')).some((n) => n?.type === 'account-sentinel'), 'Account 应挂载于更新与关于 Tab 下');
+assert.equal(getPanel(sTree, 'general').props.hidden, false);
+assert.equal(getPanel(sTree, 'storage').props.hidden, true);
+assert.equal(getPanel(sTree, 'about').props.hidden, true);
+
+getTabs(sTree)[1].props.onClick();
+sTree = flatten(renderSettings(mockAccount));
+assert.equal(getTabs(sTree)[1].props['aria-selected'], true);
+assert.equal(getPanel(sTree, 'general').props.hidden, true);
+assert.equal(getPanel(sTree, 'storage').props.hidden, false);
+assert.equal(getPanel(sTree, 'about').props.hidden, true);
+
+getTabs(sTree)[1].props.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
+sTree = flatten(renderSettings(mockAccount));
+assert.equal(getTabs(sTree)[2].props['aria-selected'], true);
+assert.equal(getPanel(sTree, 'about').props.hidden, false);
+
+getTabs(sTree)[2].props.onKeyDown({ key: 'Home', preventDefault() {} });
+sTree = flatten(renderSettings(mockAccount));
+assert.equal(getTabs(sTree)[0].props['aria-selected'], true);
+assert.equal(getPanel(sTree, 'general').props.hidden, false);
+
+getTabs(sTree)[0].props.onKeyDown({ key: 'End', preventDefault() {} });
+sTree = flatten(renderSettings(mockAccount));
+assert.equal(getTabs(sTree)[2].props['aria-selected'], true);
+assert.equal(getPanel(sTree, 'about').props.hidden, false);
+
+getTabs(sTree)[2].props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} });
+sTree = flatten(renderSettings(mockAccount));
+assert.equal(getTabs(sTree)[1].props['aria-selected'], true);
+assert.equal(getPanel(sTree, 'storage').props.hidden, false);
+
+console.log('PASS Issue #15 & #16 UI + REQ-039 设置 3 分页导航: 多盟约分计角标、实时叠层、wire 校验与设置外链按钮');

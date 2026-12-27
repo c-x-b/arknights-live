@@ -71,6 +71,7 @@ export interface OverlayPreferences {
   railEnabled: boolean;
   collapsed: boolean;
   collapseShortcut: string;
+  expandShortcut: string;
   themeOverride: ThemeOverride;
   /** 面板底色的不透明度（0~1）；null 用各面板的原始设计值。 */
   panelOpacity: number | null;

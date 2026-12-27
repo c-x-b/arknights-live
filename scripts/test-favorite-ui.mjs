@@ -12,6 +12,7 @@ const { outputFiles } = buildSync({
     export { Settings } from './ui/studio/career/Companion';
     export { PluginManagerSection } from './ui/studio/settings/PluginManagerSection';
     export { CollapseShortcut } from './ui/studio/career/CollapseShortcut';
+    export { ExpandShortcut } from './ui/studio/career/ExpandShortcut';
     export { DataDirectory } from './ui/studio/career/DataDirectory';
     export { MatchBar } from './ui/studio/career/Detail';
     export * from './ui/studio/career/Favorites';
@@ -146,10 +147,26 @@ for (const match of [{ official: {} }, { file: a, demo: [] }]) {
   assert.equal(component(MatchBar({ match }), FavoriteButton), undefined);
 }
 assert.equal(component(MatchBar({ board: true }), FavoriteButton), undefined);
-// 从真实 Career 入口检查合体后的设置页，避免合并时入口丢失或重复挂载。
-const { Settings, PluginManagerSection, CollapseShortcut, DataDirectory } = mod.exports;
+// REQ-039：独立「插件」一级页迁出 PluginManagerSection，设置页保留 3 分页与快捷键/数据目录组件。
+const { Settings, PluginManagerSection, CollapseShortcut, ExpandShortcut, DataDirectory } = mod.exports;
+const careerTree = render();
+const navTabs = nodes(careerTree).filter(n => n.props?.['data-tab']).map(n => n.props['data-tab']);
+assert.deepEqual(navTabs, ['总览', '对局', '插件', '设置'], '未开开发者模式时应显示 总览 | 对局 | 插件 | 设置');
+const devCareerTree = render({ companion: { prefs: {}, devMode: true, devFeatures: true } });
+const devNavTabs = nodes(devCareerTree).filter(n => n.props?.['data-tab']).map(n => n.props['data-tab']);
+assert.deepEqual(devNavTabs, ['总览', '对局', '插件', '攻略中心', '设置'], '开启开发者模式时应显示 5 个一级页');
+const pluginsPane = nodes(careerTree).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane'));
+assert.ok(pluginsPane, '应挂载独立 plugins-pane');
+assert.equal(pluginsPane.props.hidden, true);
+assert.equal(nodes(pluginsPane).filter(n => n.type === PluginManagerSection).length, 1, 'PluginManagerSection 应位于独立插件页');
+assert.equal(nodes(pluginsPane).find(n => n.type === PluginManagerSection).props.active, false);
+nodes(careerTree).find(n => n.props?.['data-tab'] === '插件').props.onClick();
+const activePluginsPane = nodes(render()).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane'));
+assert.equal(activePluginsPane.props.hidden, false, '点击顶栏「插件」应显示 plugins-pane');
+assert.equal(nodes(activePluginsPane).find(n => n.type === PluginManagerSection).props.active, true);
 const settings = Settings(component(render(), Settings).props);
-for (const section of [PluginManagerSection, CollapseShortcut, DataDirectory]) {
+assert.equal(nodes(settings).filter(n => n.type === PluginManagerSection).length, 0, '设置页不应再挂载 PluginManagerSection');
+for (const section of [CollapseShortcut, ExpandShortcut, DataDirectory]) {
   assert.equal(nodes(settings).filter(n => n.type === section).length, 1, section.name);
 }
 console.log('PASS REQ-034 收藏同步、并发去重、筛选、读写失败、回放与仅概要隔离');

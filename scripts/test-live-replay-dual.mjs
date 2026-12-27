@@ -96,7 +96,11 @@ class Session extends EventEmitter {
   }
   hasElevatedHotkeys() { return this.elevated; }
   hasElevatedCollapse() { return this.nativeCollapse; }
-  setForegroundCapture(active, key) { this.binding = active ? key : ''; }
+  hasElevatedExpand() { return this.nativeExpand; }
+  setForegroundCapture(active, key, expandKey) {
+    this.binding = active ? key : '';
+    this.expandBinding = active ? expandKey : '';
+  }
   captureLogFile() { return null; }
   begin(batch) {
     this.current = { ...this.current, phase: 'playing', dir: matchDir, frames: 0 };
@@ -195,14 +199,36 @@ try {
   session.emit('status', session.current);
   assert.ok(shortcuts.has('Ctrl+F2') && !shortcuts.has('F9'), '旧版桥回退到 Electron');
   session.nativeCollapse = true;
+  session.nativeExpand = true;
   session.emit('status', session.current);
   assert.equal(session.binding, 'Ctrl+F2');
+  assert.equal(session.expandBinding, '`');
   assert.ok(!shortcuts.has('Ctrl+F2'), '提权桥独占');
+  invoke('overlay:prefs:set', { expandShortcut: 'Alt+E' });
+  assert.equal(session.expandBinding, 'Alt+E');
+  assert.ok(!shortcuts.has('Alt+E'), '提权桥独占自定义展开键');
+  session.nativeExpand = false;
+  session.emit('status', session.current);
+  assert.ok(shortcuts.has('Alt+E'), '旧版桥对非反引号展开键回退 Electron');
+  invoke('overlay:prefs:set', { expandShortcut: '' });
+  const beforeSuppressed = output.length;
+  session.emit('hotkey', { key: '`', fg: '42' });
+  assert.equal(output.slice(beforeSuppressed).some(e => e.name === 'overlay:wave-plan:toggle'), false,
+    '旧版桥且禁用展开键时必须拦截默认反引号事件');
+  invoke('overlay:prefs:set', { expandShortcut: 'Alt+E' });
   overlay.setFgActive(false);
   assert.equal(session.binding, '');
+  assert.equal(session.expandBinding, '');
+  assert.ok(!shortcuts.has('Alt+E'), '退出前台立即释放自定义展开键');
   session.elevated = false;
   session.emit('status', session.current);
   assert.ok(!shortcuts.has('Ctrl+F2'), '退出前台立即释放');
+  overlay.setFgActive(true);
+  assert.ok(shortcuts.has('Alt+E'), '离线前台接管自定义展开键');
+  invoke('overlay:prefs:set', { expandShortcut: '`' });
+  assert.ok(!shortcuts.has('Alt+E') && shortcuts.has('`'));
+  overlay.setFgActive(false);
+  assert.ok(!shortcuts.has('`'));
   const before = output.length;
   invoke('record:open', b);
   assert.equal(frame().activeRecordFile, b);

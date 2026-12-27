@@ -1,9 +1,14 @@
 /**
- * 设置页独立子组件：插件与资源包管理（主题包 / 语音音效包 / 异常隔离 / 目录导入与热重载）。
+ * 独立「插件」一级页面：主题皮肤包 / 语音音效包 / 推演与阵型扩展 / 异常隔离与目录导入。
  */
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { COMPUTE_KINDS, type ComputePluginKind, type PluginRecord, type PluginRuntimeSnapshot } from '../../../src/main/plugins/types';
-import { Row, Toggle } from '../career/Companion';
+import {
+  COMPUTE_KINDS,
+  type ComputePluginKind,
+  type PluginRecord,
+  type PluginRuntimeSnapshot,
+} from '../../../src/main/plugins/types';
+import { Toggle } from '../career/Companion';
 import { previewPluginVoiceClip, stopPluginVoicePreview } from './useStudioPluginRuntime';
 import './PluginManagerSection.css';
 
@@ -23,7 +28,7 @@ function summarizeMeta(rec: PluginRecord): string {
   return parts.join(' · ');
 }
 
-export function PluginManagerSection() {
+export function PluginManagerSection({ active = true }: { active?: boolean } = {}) {
   const api = window.api;
   const [snapshot, setSnapshot] = useState<PluginRuntimeSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -32,6 +37,10 @@ export function PluginManagerSection() {
   const [dragVolume, setDragVolume] = useState<number | null>(null);
   const draggingVolumeRef = useRef(false);
   const pendingVolumeRef = useRef<number | null>(null);
+  const audioSeqRef = useRef(0);
+  const previewingRef = useRef(false);
+  const previewVoiceIdRef = useRef<string | null>(null);
+  previewingRef.current = previewing;
 
   useEffect(() => {
     if (!api) return;
@@ -54,6 +63,7 @@ export function PluginManagerSection() {
     return () => {
       alive = false;
       unsub();
+      stopPluginVoicePreview();
     };
   }, [api]);
 
@@ -65,8 +75,9 @@ export function PluginManagerSection() {
       pendingVolumeRef.current = null;
       setDragVolume(null);
       if (pending !== null) {
+        const seq = ++audioSeqRef.current;
         void api?.pluginsSetAudio?.({ volume: pending }).then((snap) => {
-          if (snap) setSnapshot(snap);
+          if (seq === audioSeqRef.current && snap) setSnapshot(snap);
         }).catch(() => {});
       }
     };
@@ -83,8 +94,33 @@ export function PluginManagerSection() {
     };
   }, [api]);
 
+  const stopPreviewIfActive = () => {
+    previewVoiceIdRef.current = null;
+    if (previewingRef.current) {
+      previewingRef.current = false;
+      stopPluginVoicePreview();
+      setPreviewing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!active) stopPreviewIfActive();
+  }, [active]);
+
+  useEffect(() => {
+    if (!previewingRef.current) return;
+    if (
+      snapshot?.audio?.muted ||
+      !snapshot?.activeVoice?.sampleClipUrl ||
+      (previewVoiceIdRef.current !== null && snapshot.activeVoiceId !== previewVoiceIdRef.current)
+    ) {
+      stopPreviewIfActive();
+    }
+  }, [snapshot?.activeVoiceId, snapshot?.activeVoice?.sampleClipUrl, snapshot?.audio?.muted]);
+
   const handleReload = async () => {
     if (!api?.pluginsReload || busy) return;
+    stopPreviewIfActive();
     setBusy(true);
     setNotice(null);
     try {
@@ -160,6 +196,7 @@ export function PluginManagerSection() {
 
   const handleSelectVoice = async (pluginId: string | null) => {
     if (!api?.pluginsSetVoice || busy) return;
+    stopPreviewIfActive();
     setBusy(true);
     setNotice(null);
     try {
@@ -197,9 +234,11 @@ export function PluginManagerSection() {
 
   const handleAudioPatch = async (patch: { muted?: boolean; volume?: number }, opts?: { deferSave?: boolean }) => {
     if (!api?.pluginsSetAudio) return;
+    const seq = ++audioSeqRef.current;
+    if (patch.muted) stopPreviewIfActive();
     try {
       const snap = await api.pluginsSetAudio(patch, opts);
-      if (!draggingVolumeRef.current) setSnapshot(snap);
+      if (seq === audioSeqRef.current && !draggingVolumeRef.current) setSnapshot(snap);
     } catch {
       /* ignore */
     }
@@ -222,9 +261,8 @@ export function PluginManagerSection() {
   };
 
   const handlePreviewActiveVoice = () => {
-    if (previewing) {
-      stopPluginVoicePreview();
-      setPreviewing(false);
+    if (previewingRef.current || previewing) {
+      stopPreviewIfActive();
       return;
     }
     const active = snapshot?.activeVoice;
@@ -233,15 +271,25 @@ export function PluginManagerSection() {
       return;
     }
     setNotice(null);
+    previewVoiceIdRef.current = snapshot?.activeVoiceId ?? null;
+    previewingRef.current = true;
     setPreviewing(true);
     const ok = previewPluginVoiceClip(active.sampleClipUrl, active.volumeScale, {
-      onEnded: () => setPreviewing(false),
+      onEnded: () => {
+        previewVoiceIdRef.current = null;
+        previewingRef.current = false;
+        setPreviewing(false);
+      },
       onError: (reason) => {
+        previewVoiceIdRef.current = null;
+        previewingRef.current = false;
         setPreviewing(false);
         setNotice({ kind: 'err', text: `试听播放失败：${reason}` });
       },
     });
     if (!ok) {
+      previewVoiceIdRef.current = null;
+      previewingRef.current = false;
       setPreviewing(false);
       setNotice({ kind: 'err', text: '试听播放失败，请检查音频文件。' });
     }
@@ -250,6 +298,9 @@ export function PluginManagerSection() {
   const plugins = snapshot?.plugins ?? [];
   const themePlugins = plugins.filter((p) => p.status === 'ready' && p.manifest?.kind === 'theme');
   const voicePlugins = plugins.filter((p) => p.status === 'ready' && p.manifest?.kind === 'voice');
+  const computePlugins = plugins.filter(
+    (p) => p.status === 'ready' && (p.manifest?.kind === 'sim-backend' || p.manifest?.kind === 'formation-proposer'),
+  );
   const errorPlugins = plugins.filter((p) => p.status === 'error');
   const unsupportedPlugins = plugins.filter((p) => p.status === 'unsupported');
   const activeThemeId = snapshot?.activeThemeId ?? null;
@@ -258,22 +309,39 @@ export function PluginManagerSection() {
   const effectiveVolume = dragVolume ?? audio.volume;
   const volumePct = Math.round(Math.max(0, Math.min(1, effectiveVolume)) * 100);
 
-  if (!api?.pluginsState) return null;
+  if (!api?.pluginsState) {
+    return (
+      <div class="plg-page" data-page="plugins">
+        <div class="empty-state">
+          <h2>插件管理暂不可用</h2>
+          <p>请在桌面端完整运行环境中打开「插件」页面以管理主题包、语音音效包与扩展引擎。</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <section class="card settings-card" data-settings="plugins">
-      <div class="settings-card-head">
-        <h2>插件与资源包</h2>
-        <span class="setting-desc">
-          主题 {themePlugins.length} · 语音 {voicePlugins.length}
-          {errorPlugins.length > 0 ? ` · 异常 ${errorPlugins.length}` : ''}
-        </span>
-      </div>
-
-      <Row
-        title="插件目录与导入"
-        hint="存放在用户数据目录，与软件增量更新完全解耦；支持选文件夹或 .zip 直接导入"
-      >
+    <div class="plg-page" data-page="plugins" data-settings="plugins">
+      <header class="plg-hero">
+        <div class="plg-hero-main">
+          <div class="plg-hero-title-row">
+            <h1>插件</h1>
+            <div class="plg-summary-chips">
+              <span class="plg-stat-chip">主题 <b>{themePlugins.length}</b></span>
+              <span class="plg-stat-chip">语音 <b>{voicePlugins.length}</b></span>
+              <span class="plg-stat-chip">扩展 <b>{computePlugins.length}</b></span>
+              {errorPlugins.length > 0 && (
+                <span class="plg-stat-chip is-err">异常 <b>{errorPlugins.length}</b></span>
+              )}
+              {unsupportedPlugins.length > 0 && (
+                <span class="plg-stat-chip is-muted">暂未开放 <b>{unsupportedPlugins.length}</b></span>
+              )}
+            </div>
+          </div>
+          <p class="plg-hero-desc">
+            独立存放于用户数据目录，与软件增量更新解耦；支持文件夹或 ZIP 直接导入与热重载。
+          </p>
+        </div>
         <div class="plg-actions">
           <button type="button" class="btn-ghost" disabled={busy} onClick={() => void handleImport('folder')}>
             导入文件夹
@@ -284,11 +352,11 @@ export function PluginManagerSection() {
           <button type="button" class="btn-ghost" disabled={busy} onClick={() => void handleReload()}>
             {busy ? '处理中…' : '重载刷新'}
           </button>
-          <button type="button" class="btn-ghost" onClick={() => void handleOpenDir()}>
+          <button type="button" class="btn-accent" onClick={() => void handleOpenDir()}>
             打开插件目录 ↗
           </button>
         </div>
-      </Row>
+      </header>
 
       {snapshot?.fallbackNotice && (
         <div role="status" class="plg-banner is-warn">
@@ -302,241 +370,325 @@ export function PluginManagerSection() {
         </div>
       )}
 
-      {/* 主题包区 */}
-      <div class="plg-group">
-        <div class="plg-group-head">
-          <span class="plg-group-title">主题皮肤包（Theme）</span>
-          <span class="plg-group-sub">热同步覆盖主面板、悬浮窗与外侧窄栏</span>
-        </div>
-        <div class="plg-list">
-          <div class={`plg-item ${activeThemeId === null ? 'is-active' : ''}`}>
-            <div class="plg-item-main">
-              <div class="plg-item-title-row">
-                <span class="plg-item-name">默认主题（内置）</span>
-                {activeThemeId === null && <span class="plg-badge is-active">使用中</span>}
-              </div>
-              <div class="plg-item-meta">Rhodes Tactical HUD 默认配色与透明层次</div>
+      <div class="plg-grid">
+        {/* 主题皮肤包区 */}
+        <section class="card plg-card" data-plugin-section="theme">
+          <div class="settings-card-head plg-card-head">
+            <div class="plg-head-title-group">
+              <h2>主题皮肤包</h2>
+              <span class="plg-kind-chip">THEME</span>
             </div>
-            <div class="plg-item-controls">
-              <button
-                type="button"
-                class={activeThemeId === null ? 'btn-ghost' : 'btn-accent'}
-                disabled={busy || activeThemeId === null}
-                onClick={() => void handleSelectTheme(null)}
-              >
-                {activeThemeId === null ? '已生效' : '恢复默认'}
-              </button>
-            </div>
+            <span class="plg-group-sub">热同步主面板、悬浮窗与外侧窄栏</span>
           </div>
 
-          {themePlugins.map((p) => {
-            const active = activeThemeId === p.id;
-            return (
-              <div key={p.id} class={`plg-item ${active ? 'is-active' : ''}`}>
-                <div class="plg-item-main">
-                  <div class="plg-item-title-row">
-                    <span class="plg-item-name">{p.manifest?.name || p.id}</span>
-                    <span class="plg-badge mono">{p.id}</span>
-                    {active && <span class="plg-badge is-active">使用中</span>}
-                  </div>
-                  <div class="plg-item-meta">{summarizeMeta(p)}</div>
-                </div>
-                <div class="plg-item-controls">
-                  <button
-                    type="button"
-                    class={active ? 'btn-ghost' : 'btn-accent'}
-                    disabled={busy}
-                    onClick={() => void handleSelectTheme(active ? null : p.id)}
-                  >
-                    {active ? '停用' : '启用'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {themePlugins.length === 0 && (
-            <div class="plg-empty">尚未安装外部主题包。可点击上方「导入文件夹」或「导入 ZIP」添加，零插件时零额外开销。</div>
-          )}
-        </div>
-      </div>
-
-      {/* 语音/音效包区 */}
-      <div class="plg-group">
-        <div class="plg-group-head">
-          <span class="plg-group-title">语音 / 音效包（Voice）</span>
-          <span class="plg-group-sub">实时对局事件播报（单点播放防叠音，含冷却节流）</span>
-        </div>
-
-        <Row title="语音播报静音" hint="开启后立即停止并静音所有语音包提示音">
-          <Toggle
-            label="语音播报静音"
-            checked={audio.muted}
-            change={(muted) => void handleAudioPatch({ muted })}
-          />
-        </Row>
-
-        <Row title="播报主音量" hint="与语音包内单事件音量倍率叠乘，默认 80%">
-          <div class="plg-volume-row">
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={volumePct}
-              aria-label="语音播报主音量"
-              onPointerDown={() => {
-                draggingVolumeRef.current = true;
-              }}
-              onInput={(e) => {
-                const v = Number((e.currentTarget as HTMLInputElement).value);
-                if (Number.isFinite(v)) handleVolumeInput(v);
-              }}
-              onChange={(e) => {
-                const v = Number((e.currentTarget as HTMLInputElement).value);
-                if (Number.isFinite(v)) handleVolumeCommit(v);
-              }}
-            />
-            <span class="mono plg-volume-val">{volumePct}%</span>
-          </div>
-        </Row>
-
-        <div class="plg-list">
-          <div class={`plg-item ${activeVoiceId === null ? 'is-active' : ''}`}>
-            <div class="plg-item-main">
-              <div class="plg-item-title-row">
-                <span class="plg-item-name">关闭语音播报（默认）</span>
-                {activeVoiceId === null && <span class="plg-badge is-active">使用中</span>}
-              </div>
-              <div class="plg-item-meta">未启用语音包时不监听音频事件，保持零开销</div>
-            </div>
-            <div class="plg-item-controls">
-              <button
-                type="button"
-                class={activeVoiceId === null ? 'btn-ghost' : 'btn-accent'}
-                disabled={busy || activeVoiceId === null}
-                onClick={() => void handleSelectVoice(null)}
-              >
-                {activeVoiceId === null ? '已关闭' : '关闭'}
-              </button>
-            </div>
-          </div>
-
-          {voicePlugins.map((p) => {
-            const active = activeVoiceId === p.id;
-            return (
-              <div key={p.id} class={`plg-item ${active ? 'is-active' : ''}`}>
-                <div class="plg-item-main">
-                  <div class="plg-item-title-row">
-                    <span class="plg-item-name">{p.manifest?.name || p.id}</span>
-                    <span class="plg-badge mono">{p.id}</span>
-                    {active && <span class="plg-badge is-active">使用中</span>}
-                  </div>
-                  <div class="plg-item-meta">{summarizeMeta(p)}</div>
-                </div>
-                <div class="plg-item-controls">
-                  {active && snapshot?.activeVoice?.sampleClipUrl && (
-                    <button type="button" class="btn-ghost" onClick={handlePreviewActiveVoice}>
-                      {previewing ? '停止' : '试听'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    class={active ? 'btn-ghost' : 'btn-accent'}
-                    disabled={busy}
-                    onClick={() => void handleSelectVoice(active ? null : p.id)}
-                  >
-                    {active ? '停用' : '启用'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {voicePlugins.length === 0 && (
-            <div class="plg-empty">尚未安装语音/音效包。导入后可启用并在实局中响应开局、休整、漏怪预警、盟约升阶与 Boss 来袭事件。</div>
-          )}
-        </div>
-      </div>
-
-      <div class="plg-group">
-        <div class="plg-group-head">
-          <span class="plg-group-title">推演与阵型插件</span>
-          <span class="plg-group-sub">外置插件运行本机代码，请仅授权可信来源</span>
-        </div>
-        {COMPUTE_KINDS.map(kind => {
-          const choices = plugins.filter(p => p.status === 'ready' && p.manifest?.kind === kind);
-          const selected = choices.find(p => p.enabled);
-          const backend = kind === 'sim-backend';
-          const reason = snapshot?.computeNotices?.[kind];
-          return (
-            <div class="plg-list" key={kind}>
-              <div class="plg-item">
-                <div class="plg-item-main">
-                  <div class="plg-item-name">
-                    {backend ? '推演引擎' : '阵型提案'} · {selected?.id || (backend ? '内置 stronghold-js' : '未启用')}
-                  </div>
-                  {reason && <div role="status" class="plg-item-err">{reason}</div>}
-                </div>
-              </div>
-              {choices.map(p => (
-                <div class={`plg-item ${p.enabled ? 'is-active' : ''}`} key={p.id}>
+          <div class="plg-card-body">
+            <div class="plg-card-grid">
+              <div class={`plg-tile ${activeThemeId === null ? 'is-active' : ''}`}>
+                <div class="plg-tile-top">
                   <div class="plg-item-main">
-                    <div class="plg-item-name">{p.manifest?.name} · {p.id}</div>
-                    <div class="plg-item-meta">{summarizeMeta(p)}</div>
+                    <div class="plg-item-title-row">
+                      <span class="plg-item-name">默认主题（内置）</span>
+                      {activeThemeId === null && <span class="plg-badge is-active">使用中</span>}
+                    </div>
+                    <div class="plg-item-meta">Rhodes Tactical HUD 默认配色与透明层次</div>
                   </div>
-                  <button type="button" class="btn-ghost" disabled={busy}
-                    onClick={() => void handleCompute(kind, p.enabled ? null : p.id)}>
-                    {p.enabled ? '停用' : '检查并启用'}
+                  <div class="plg-swatches" aria-hidden="true">
+                    <i class="plg-swatch is-bg" />
+                    <i class="plg-swatch is-surface" />
+                    <i class="plg-swatch is-accent" />
+                    <i class="plg-swatch is-rhodes" />
+                  </div>
+                </div>
+                <div class="plg-tile-foot">
+                  <span class="plg-tile-hint">三窗实时生效</span>
+                  <button
+                    type="button"
+                    class={activeThemeId === null ? 'btn-ghost' : 'btn-accent'}
+                    disabled={busy || activeThemeId === null}
+                    onClick={() => void handleSelectTheme(null)}
+                  >
+                    {activeThemeId === null ? '已生效' : '恢复默认'}
                   </button>
                 </div>
-              ))}
-            </div>
-          );
-        })}
-      </div>
+              </div>
 
-      {/* 异常隔离与未支持类型 */}
-      {(errorPlugins.length > 0 || unsupportedPlugins.length > 0) && (
-        <div class="plg-group">
-          <div class="plg-group-head">
-            <span class="plg-group-title">已隔离 / 暂未支持</span>
-            <span class="plg-group-sub">问题插件已自动隔离，不会影响主程序或其他插件</span>
-          </div>
-          <div class="plg-list">
-            {errorPlugins.map((p) => (
-              <div key={`err-${p.dirName}`} class="plg-item is-error">
-                <div class="plg-item-main">
-                  <div class="plg-item-title-row">
-                    <span class="plg-item-name">{p.manifest?.name || p.dirName}</span>
-                    <span class="plg-badge mono">{p.dirName}</span>
-                    <span class="plg-badge is-err">校验失败</span>
+              {themePlugins.map((p) => {
+                const active = activeThemeId === p.id;
+                return (
+                  <div key={p.id} class={`plg-tile ${active ? 'is-active' : ''}`}>
+                    <div class="plg-tile-top">
+                      <div class="plg-item-main">
+                        <div class="plg-item-title-row">
+                          <span class="plg-item-name">{p.manifest?.name || p.id}</span>
+                          <span class="plg-badge mono">{p.id}</span>
+                          {active && <span class="plg-badge is-active">使用中</span>}
+                        </div>
+                        <div class="plg-item-meta">{summarizeMeta(p) || '外部主题包'}</div>
+                      </div>
+                    </div>
+                    <div class="plg-tile-foot">
+                      <span class="plg-tile-hint">
+                        {p.stats?.tokenCount ? `${p.stats.tokenCount} 项 Token 覆写` : 'CSS Token 主题'}
+                      </span>
+                      <button
+                        type="button"
+                        class={active ? 'btn-ghost' : 'btn-accent'}
+                        disabled={busy}
+                        onClick={() => void handleSelectTheme(active ? null : p.id)}
+                      >
+                        {active ? '停用' : '启用'}
+                      </button>
+                    </div>
                   </div>
-                  <div class="plg-item-err">{p.errors.join('；')}</div>
+                );
+              })}
+            </div>
+
+            {themePlugins.length === 0 && (
+              <div class="plg-empty">
+                尚未安装外部主题包。点击右上角「导入文件夹」或「导入 ZIP」添加，零插件时零额外开销。
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 语音 / 音效包区 */}
+        <section class="card plg-card" data-plugin-section="voice">
+          <div class="settings-card-head plg-card-head">
+            <div class="plg-head-title-group">
+              <h2>语音 / 音效包</h2>
+              <span class="plg-kind-chip">VOICE</span>
+            </div>
+            <span class="plg-group-sub">单点播报防叠音，含冷却节流</span>
+          </div>
+
+          <div class="plg-audio-bar">
+            <div class="plg-audio-item">
+              <div class="plg-audio-label">
+                <span class="setting-title">播报静音</span>
+                <span class="plg-group-sub">立即停止提示音</span>
+              </div>
+              <Toggle
+                label="语音播报静音"
+                checked={audio.muted}
+                change={(muted) => void handleAudioPatch({ muted })}
+              />
+            </div>
+            <div class="plg-audio-divider" aria-hidden="true" />
+            <div class="plg-audio-item is-volume">
+              <span class="setting-title">主音量</span>
+              <div class="plg-volume-row">
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={volumePct}
+                  aria-label="语音播报主音量"
+                  onPointerDown={() => {
+                    draggingVolumeRef.current = true;
+                  }}
+                  onInput={(e) => {
+                    const v = Number((e.currentTarget as HTMLInputElement).value);
+                    if (Number.isFinite(v)) handleVolumeInput(v);
+                  }}
+                  onChange={(e) => {
+                    const v = Number((e.currentTarget as HTMLInputElement).value);
+                    if (Number.isFinite(v)) handleVolumeCommit(v);
+                  }}
+                />
+                <span class="mono plg-volume-val">{volumePct}%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="plg-card-body">
+            <div class="plg-card-grid">
+              <div class={`plg-tile ${activeVoiceId === null ? 'is-active' : ''}`}>
+                <div class="plg-tile-top">
+                  <div class="plg-item-main">
+                    <div class="plg-item-title-row">
+                      <span class="plg-item-name">关闭语音播报（默认）</span>
+                      {activeVoiceId === null && <span class="plg-badge is-active">使用中</span>}
+                    </div>
+                    <div class="plg-item-meta">未启用语音包时不监听音频事件，保持零开销</div>
+                  </div>
+                </div>
+                <div class="plg-tile-foot">
+                  <span class="plg-tile-hint">零后台音频占用</span>
+                  <button
+                    type="button"
+                    class={activeVoiceId === null ? 'btn-ghost' : 'btn-accent'}
+                    disabled={busy || activeVoiceId === null}
+                    onClick={() => void handleSelectVoice(null)}
+                  >
+                    {activeVoiceId === null ? '已关闭' : '关闭'}
+                  </button>
                 </div>
               </div>
-            ))}
-            {unsupportedPlugins.map((p) => (
-              <div key={`unsup-${p.dirName}`} class="plg-item is-unsupported">
-                <div class="plg-item-main">
-                  <div class="plg-item-title-row">
-                    <span class="plg-item-name">{p.manifest?.name || p.dirName}</span>
-                    <span class="plg-badge mono">{p.id}</span>
-                    <span class="plg-badge is-muted">暂未开放</span>
+
+              {voicePlugins.map((p) => {
+                const active = activeVoiceId === p.id;
+                return (
+                  <div key={p.id} class={`plg-tile ${active ? 'is-active' : ''}`}>
+                    <div class="plg-tile-top">
+                      <div class="plg-item-main">
+                        <div class="plg-item-title-row">
+                          <span class="plg-item-name">{p.manifest?.name || p.id}</span>
+                          <span class="plg-badge mono">{p.id}</span>
+                          {active && <span class="plg-badge is-active">使用中</span>}
+                        </div>
+                        <div class="plg-item-meta">{summarizeMeta(p) || '外部语音/音效包'}</div>
+                      </div>
+                    </div>
+                    <div class="plg-tile-foot">
+                      <span class="plg-tile-hint">
+                        {p.stats?.clipCount ? `${p.stats.clipCount} 段音频` : '事件音效包'}
+                      </span>
+                      <div class="plg-item-controls">
+                        {active && snapshot?.activeVoice?.sampleClipUrl && (
+                          <button type="button" class="btn-ghost" onClick={handlePreviewActiveVoice}>
+                            {previewing ? '停止' : '试听'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          class={active ? 'btn-ghost' : 'btn-accent'}
+                          disabled={busy}
+                          onClick={() => void handleSelectVoice(active ? null : p.id)}
+                        >
+                          {active ? '停用' : '启用'}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <div class="plg-item-meta">{p.warnings.join('；')}</div>
-                </div>
+                );
+              })}
+            </div>
+
+            {voicePlugins.length === 0 && (
+              <div class="plg-empty">
+                尚未安装语音/音效包。导入后可启用并响应开局、休整、漏怪预警、盟约升阶与 Boss 来袭事件。
               </div>
-            ))}
+            )}
           </div>
-        </div>
-      )}
+        </section>
+
+        {/* 扩展引擎区 */}
+        <section class="card plg-card plg-span-full" data-plugin-section="compute">
+          <div class="settings-card-head plg-card-head">
+            <div class="plg-head-title-group">
+              <h2>推演与阵型扩展</h2>
+              <span class="plg-kind-chip">COMPUTE</span>
+            </div>
+            <span class="plg-group-sub is-warn-note">外置插件运行本机代码，请仅授权可信来源</span>
+          </div>
+
+          <div class="plg-card-body">
+            <div class="plg-compute-grid">
+              {COMPUTE_KINDS.map((kind) => {
+                const choices = plugins.filter((p) => p.status === 'ready' && p.manifest?.kind === kind);
+                const selected = choices.find((p) => p.enabled);
+                const backend = kind === 'sim-backend';
+                const reason = snapshot?.computeNotices?.[kind];
+                return (
+                  <div class="plg-compute-col" key={kind}>
+                    <div class="plg-compute-head">
+                      <span class="plg-group-title">{backend ? '推演引擎' : '阵型提案'}</span>
+                      <span class={`plg-badge mono ${selected ? 'is-active' : ''}`}>
+                        {selected?.id || (backend ? '内置 stronghold-js' : '未启用')}
+                      </span>
+                    </div>
+                    {reason && <div role="status" class="plg-item-err">{reason}</div>}
+                    {choices.length > 0 ? (
+                      <div class="plg-list">
+                        {choices.map((p) => (
+                          <div class={`plg-item ${p.enabled ? 'is-active' : ''}`} key={p.id}>
+                            <div class="plg-item-main">
+                              <div class="plg-item-title-row">
+                                <span class="plg-item-name">{p.manifest?.name || p.id}</span>
+                                <span class="plg-badge mono">{p.id}</span>
+                                {p.enabled && <span class="plg-badge is-active">已启用</span>}
+                              </div>
+                              <div class="plg-item-meta">{summarizeMeta(p)}</div>
+                            </div>
+                            <div class="plg-item-controls">
+                              <button
+                                type="button"
+                                class={p.enabled ? 'btn-ghost' : 'btn-accent'}
+                                disabled={busy}
+                                onClick={() => void handleCompute(kind, p.enabled ? null : p.id)}
+                              >
+                                {p.enabled ? '停用' : '检查并启用'}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div class="plg-empty">
+                        {backend
+                          ? '当前使用内置 stronghold-js 推演核心；未安装外置推演引擎插件。'
+                          : '未安装阵型提案插件。启用后需经内置模拟器实测门禁才会生效。'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 异常隔离与未支持类型 */}
+        {(errorPlugins.length > 0 || unsupportedPlugins.length > 0) && (
+          <section class="card plg-card plg-span-full" data-plugin-section="isolated">
+            <div class="settings-card-head plg-card-head">
+              <div class="plg-head-title-group">
+                <h2>已隔离 / 暂未支持</h2>
+                <span class="plg-kind-chip is-err">ISOLATED</span>
+              </div>
+              <span class="plg-group-sub">问题插件已自动隔离，不会影响主程序或其他插件</span>
+            </div>
+            <div class="plg-card-body">
+              <div class="plg-list">
+                {errorPlugins.map((p) => (
+                  <div key={`err-${p.dirName}`} class="plg-item is-error">
+                    <div class="plg-item-main">
+                      <div class="plg-item-title-row">
+                        <span class="plg-item-name">{p.manifest?.name || p.dirName}</span>
+                        <span class="plg-badge mono">{p.dirName}</span>
+                        <span class="plg-badge is-err">校验失败</span>
+                      </div>
+                      <div class="plg-item-err">{p.errors.join('；')}</div>
+                    </div>
+                  </div>
+                ))}
+                {unsupportedPlugins.map((p) => (
+                  <div key={`unsup-${p.dirName}`} class="plg-item is-unsupported">
+                    <div class="plg-item-main">
+                      <div class="plg-item-title-row">
+                        <span class="plg-item-name">{p.manifest?.name || p.dirName}</span>
+                        <span class="plg-badge mono">{p.id}</span>
+                        <span class="plg-badge is-muted">暂未开放</span>
+                      </div>
+                      <div class="plg-item-meta">{p.warnings.join('；')}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
 
       {snapshot?.pluginsDir && (
-        <div class="plg-foot mono">
-          目录：{snapshot.pluginsDir}
-        </div>
+        <footer class="plg-foot">
+          <span class="mono">插件目录：{snapshot.pluginsDir}</span>
+          <button type="button" class="btn-ghost" onClick={() => void handleOpenDir()}>
+            打开目录 ↗
+          </button>
+        </footer>
       )}
-    </section>
+    </div>
   );
 }

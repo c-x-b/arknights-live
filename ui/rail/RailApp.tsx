@@ -4,6 +4,7 @@ import { DEFAULT_OVERLAY_PREFERENCES, resolveCompanionStatus } from '@shared/pha
 import { AssistBalanceWidget, RoundStacksWidget } from '@shared/LiveRailWidgets';
 import { InlineBanChipsWidget, hasPagerShop3Access } from '@shared/BanPoolWidgets';
 import { mountPluginThemeSync } from '@shared/theme-runtime';
+import { formatShortcutCompact } from '@engine/collapse-shortcut';
 
 declare global {
   interface Window {
@@ -255,7 +256,22 @@ export function RailApp() {
       >
         收起悬浮窗{prefs.collapseShortcut && ` · ${prefs.collapseShortcut}`}
       </button>
-      <div class="rail-foot">{simRunning ? '推演计算中…' : 'F9 编辑 · ` 展开/收起'}</div>
+      <div
+        class="rail-foot"
+        title={
+          simRunning
+            ? '推演计算中…'
+            : prefs.expandShortcut
+              ? `F9 编辑 · ${prefs.expandShortcut} 展开/收起`
+              : 'F9 编辑'
+        }
+      >
+        {simRunning
+          ? '推演计算中…'
+          : prefs.expandShortcut
+            ? `F9 编辑 · ${formatShortcutCompact(prefs.expandShortcut)} 展开/收起`
+            : 'F9 编辑'}
+      </div>
     </div>
   );
 }

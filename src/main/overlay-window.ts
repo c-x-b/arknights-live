@@ -262,6 +262,7 @@ export class OverlayController {
         this.toggleDrawer('probe');
         return true;
       case '`':
+        if (!this.prefs.expandShortcut) return false;
         this.toggleWavePlanExpand('probe');
         return true;
       case 'Escape':
@@ -717,7 +718,7 @@ export class OverlayController {
     if (sample.f8Pressed) this.triggerF8Mark('probe');
     if (sample.f9Pressed) this.toggleHotkeyUnlock('probe');
     if (sample.f10Pressed) this.toggleDrawer('probe');
-    if (sample.waveTogglePressed) this.toggleWavePlanExpand('probe');
+    if (sample.waveTogglePressed && this.prefs.expandShortcut === '`') this.toggleWavePlanExpand('probe');
     if (sample.escPressed) this.handleEscape('probe');
 
     this.syncRail();

@@ -15,6 +15,7 @@ import {
   type ScaleOrigin,
 } from '@shared/phase-layout';
 import { resolveBackquoteTarget } from '@shared/enemy-expand';
+import { matchesShortcutEvent } from '@engine/collapse-shortcut';
 import { mountPluginThemeSync } from '@shared/theme-runtime';
 import { isShiftedBoardState, resolveActiveBoardQuad } from '@shared/board-projection';
 import { solveRoutesForEnemy, type TerrainCellLike } from '@shared/routes-solver';
@@ -117,6 +118,7 @@ export function OverlayApp() {
 
   const tacticalHover = useRef<{ x: number; y: number } | null>(null);
   const widgetsHiddenRef = useRef(false);
+  const expandShortcutRef = useRef('`');
   const finishEditDragRef = useRef<(() => void) | null>(null);
   const hoverInteractiveRef = useRef(false);
   const topHoverRef = useRef(false);
@@ -157,6 +159,7 @@ export function OverlayApp() {
   hoveredDmgSegRef.current = hoveredDmgSegId;
   statusUnlockedRef.current = status.unlocked;
   statusCalibratingRef.current = status.calibrating;
+  expandShortcutRef.current = prefs.expandShortcut;
   const isPreview = status.targetTitle.includes('预览');
   isPreviewRef.current = isPreview;
 
@@ -237,7 +240,8 @@ export function OverlayApp() {
         if (modalTab) setActiveModal(null);
         topPinnedRef.current = false;
         setTopDrawerOpen(false);
-      } else if (e.code === 'Backquote' || e.key === '`') {
+      } else if (matchesShortcutEvent(e, expandShortcutRef.current)) {
+        e.preventDefault?.();
         dispatchBackquoteToggle();
       }
     };
@@ -900,6 +904,7 @@ export function OverlayApp() {
                 active={phase === 'prematch' && !status.widgetsHidden && layout.ban_pool.visible}
                 unlocked={status.unlocked}
                 defaultExpanded={isPreview}
+                expandShortcut={prefs.expandShortcut}
                 toggleSignal={banToggleSeq}
               />,
             )}
@@ -921,6 +926,7 @@ export function OverlayApp() {
                 assetsBase={assetsBase}
                 unlocked={status.unlocked}
                 hovered={hoveredEnemy}
+                expandShortcut={prefs.expandShortcut}
                 toggleSignal={waveToggleSeq}
                 onHoverEnemy={setHoveredEnemy}
                 onExpandedChange={setEnemyExpand}

@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { TextDecoder } from 'node:util';
 import { DEFAULT_BATTLE_PORTS_SPEC } from '../engine/net';
-import { normalizeCollapseShortcut } from '../engine/collapse-shortcut';
+import { encodeForegroundFlag } from '../engine/collapse-shortcut';
 
 export type CaptureBackend = 'auto' | 'npcap' | 'etw';
 
@@ -50,6 +50,7 @@ export interface CaptureStatus {
   etwStats?: string;
   etwWarmup?: boolean;
   collapseHotkey?: boolean;
+  expandHotkey?: boolean;
 }
 
 const VIRTUAL_RE =
@@ -578,18 +579,17 @@ export class LiveCapture {
     return path.join(this.opts.dir, 'esc-capture.flag');
   }
 
-  /** fg-active.flag 首行保持旧协议，第二行是三位十进制（Win32 MOD_* 掩码 + 两位 F 键序号）。
-   * 返回当前绑定编号，让会话过滤切换前排队的按键。禁用收起仍保留原有前台快捷键。 */
-  setForegroundCapture(active: boolean, accelerator = 'F7'): number {
+  /** 兼容测试与调用方的静态入口，实际编码逻辑统一由 engine/collapse-shortcut 提供。 */
+  static encodeForegroundFlag = encodeForegroundFlag;
+
+  /** 仅在游戏或悬浮层位于前台时写 fg-active.flag，返回当前收起键绑定编号。 */
+  setForegroundCapture(active: boolean, accelerator = 'F7', expandAccelerator?: string): number {
     try {
       if (active) {
         fs.mkdirSync(this.opts.dir, { recursive: true });
-        const key = normalizeCollapseShortcut(accelerator);
-        const modifiers = (key?.includes('Alt+') ? 1 : 0) | (key?.includes('Ctrl+') ? 2 : 0) | (key?.includes('Shift+') ? 4 : 0);
-        const binding = key ? modifiers * 100 + Number(key.slice(key.lastIndexOf('F') + 1)) : 0;
-        const flag = binding ? '1\n' + String(binding).padStart(3, '0') + '\n' : '1\n';
+        const { flag, collapseBinding } = LiveCapture.encodeForegroundFlag(accelerator, expandAccelerator);
         fs.writeFileSync(this.fgFlagFile, flag, 'utf8');
-        return binding;
+        return collapseBinding;
       } else {
         fs.rmSync(this.fgFlagFile, { force: true });
       }
@@ -770,6 +770,7 @@ export class LiveCapture {
         ...(lb ? { loopback: lb } : {}),
         ...(localProxy ? { localProxy } : {}),
         ...(j.collapseHotkey === true ? { collapseHotkey: true } : {}),
+        ...(j.expandHotkey === true ? { expandHotkey: true } : {}),
         ...(j.etwWarmup === true ? { etwWarmup: true } : {}),
         ...(typeof j.etwStats === 'string' && j.etwStats ? { etwStats: j.etwStats.slice(0, 2048) } : {}),
       };

@@ -1333,6 +1333,10 @@ body,
   background: rgba(14, 165, 233, 0.22);
   color: #e0f2fe;
   font-weight: 600;
+  white-space: nowrap;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ov-btn-direct:hover {
@@ -2122,6 +2126,10 @@ body,
   padding: calc(0.1 * var(--u)) calc(0.34 * var(--u));
   font-size: clamp(9.5px, calc(0.56 * var(--u)), 11.5px);
   font-weight: 700;
+  white-space: nowrap;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ov-ban-collapsed-pill {
@@ -2158,6 +2166,10 @@ body,
   color: #fda4af;
   padding-left: 4px;
   border-left: 1px solid rgba(255, 255, 255, 0.16);
+  white-space: nowrap;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* F9 界面编辑态：单挂件边角等比拖拽缩放手柄与百分比角标（反向抵消缩放保持固定清晰手感） */

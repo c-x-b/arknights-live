@@ -8,6 +8,7 @@ import { PreviewBar } from '../components/PreviewBar';
 import { UpdateBar } from '../components/UpdateBar';
 import { UpdateNotesModal } from '../components/UpdateNotesModal';
 import { GuidePage } from './GuidePage';
+import { PluginManagerSection } from '../settings/PluginManagerSection';
 import type { RecordSummary } from '../types';
 import { Detail, MatchBar } from './Detail';
 import { FavoriteButton, FavoriteFeedback, isFavorite, useFavorites } from './Favorites';
@@ -22,7 +23,7 @@ import './match.css';
 import './settings.css';
 import './studio-career.css';
 
-const tabs = ['总览', '对局', '攻略中心', '设置'] as const;
+const tabs = ['总览', '对局', '插件', '攻略中心', '设置'] as const;
 const dayKey = (d: Date) =>
   d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 function dateLabel(date: string) {
@@ -765,6 +766,11 @@ export function Career(props: Props) {
               </button>
             </div>
           )}
+          <section class="view-pane plugins-pane" hidden={page !== '插件'}>
+            <div class="plugins-container">
+              <PluginManagerSection active={page === '插件'} />
+            </div>
+          </section>
           <section class="view-pane settings-pane" hidden={page !== '设置'}>
             <div class="settings-container">
               <div class="settings-page-head">
