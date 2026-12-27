@@ -236,7 +236,7 @@ function extractSeatBossSnapshot(eng, seat, round) {
   };
 }
 
-function attachBossTrackers(battle, hitBuckets, deathCounts, hitCapCounts, firstHitRef = null) {
+export function attachBossTrackers(battle, hitBuckets, deathCounts, hitCapCounts, firstHitRef = null) {
   const resolveOp = (credit) => {
     let u = credit;
     for (let i = 0; i < 4 && u && u.kind === 'token' && u.ownerUnit; i++) u = u.ownerUnit;
@@ -250,11 +250,27 @@ function attachBossTrackers(battle, hitBuckets, deathCounts, hitCapCounts, first
     if (!op) return;
     const key = `${op.ownerId}:${op.uid}`;
     let b = hitBuckets.get(key);
-    if (!b) { b = { ownerId: op.ownerId, uid: op.uid, hits: [], times: [], total: 0 }; hitBuckets.set(key, b); }
-    const val = Math.round(ev.amount);
-    if (val > 0) {
-      b.hits.push(val);
-      b.times.push(battle.time);
+    if (!b) {
+      b = {
+        ownerId: op.ownerId,
+        uid: op.uid,
+        hits: [],
+        times: [],
+        total: 0,
+        mechanicLossCount: 0,
+        mechanicLossTotal: 0,
+      };
+      hitBuckets.set(key, b);
+    }
+    if (ev.kind === 'hpLoss') {
+      b.mechanicLossCount++;
+      b.mechanicLossTotal += ev.hpRemoved;
+    } else {
+      const val = Math.round(ev.amount);
+      if (val > 0) {
+        b.hits.push(val);
+        b.times.push(battle.time);
+      }
     }
     b.total += ev.hpRemoved;
   }, { priority: -900, owner: 'val' });
@@ -273,14 +289,9 @@ function attachBossTrackers(battle, hitBuckets, deathCounts, hitCapCounts, first
   };
 }
 
-function summarizeSimHits(bucket) {
-  if (!bucket || !bucket.hits.length) return { hitCount: 0, total: bucket?.total || 0, topHits: [], intervalSec: null };
-  const freq = new Map();
-  for (const h of bucket.hits) freq.set(h, (freq.get(h) || 0) + 1);
-  const topHits = [...freq.entries()].map(([damage, count]) => ({ damage, count }))
-    .sort((a, b) => b.count - a.count || b.damage - a.damage).slice(0, 6);
+function computeIntervalSec(times) {
   const uniqT = [];
-  for (const t of bucket.times) {
+  for (const t of times || []) {
     if (!uniqT.length || t - uniqT[uniqT.length - 1] > 0.04) uniqT.push(t);
   }
   const diffs = [];
@@ -288,8 +299,82 @@ function summarizeSimHits(bucket) {
     const d = uniqT[i] - uniqT[i - 1];
     if (d > 0.04 && d <= 3.75) diffs.push(d);
   }
-  const intervalSec = diffs.length >= 3 ? Number((diffs.reduce((a, b) => a + b, 0) / diffs.length).toFixed(3)) : null;
-  return { hitCount: bucket.hits.length, total: Math.round(bucket.total), topHits, intervalSec };
+  return diffs.length >= 3 ? Number((diffs.reduce((a, b) => a + b, 0) / diffs.length).toFixed(3)) : null;
+}
+
+export function summarizeSimHits(bucket) {
+  if (!bucket || !bucket.hits.length) {
+    return {
+      hitCount: 0,
+      hitSeeds: 0,
+      total: Math.round(bucket?.total || 0),
+      mechanicLossCount: bucket?.mechanicLossCount || 0,
+      mechanicLossTotal: Math.round(bucket?.mechanicLossTotal || 0),
+      topHits: [],
+      intervalSec: null,
+    };
+  }
+  const freq = new Map();
+  for (const h of bucket.hits) freq.set(h, (freq.get(h) || 0) + 1);
+  const topHits = [...freq.entries()].map(([damage, count]) => ({ damage, count }))
+    .sort((a, b) => b.count - a.count || b.damage - a.damage).slice(0, 6);
+  return {
+    hitCount: bucket.hits.length,
+    hitSeeds: 1,
+    total: Math.round(bucket.total),
+    mechanicLossCount: bucket.mechanicLossCount || 0,
+    mechanicLossTotal: Math.round(bucket.mechanicLossTotal || 0),
+    topHits,
+    intervalSec: computeIntervalSec(bucket.times),
+  };
+}
+
+export function summarizeSimHitsAcrossSeeds(buckets) {
+  const list = (buckets || []).filter(Boolean);
+  if (!list.length) {
+    return {
+      hitCount: 0,
+      hitSeeds: 0,
+      total: 0,
+      mechanicLossCount: 0,
+      mechanicLossTotal: 0,
+      topHits: [],
+      intervalSec: null,
+    };
+  }
+  const freq = new Map();
+  let hitCount = 0;
+  let hitSeeds = 0;
+  let total = 0;
+  let mechanicLossCount = 0;
+  let mechanicLossTotal = 0;
+  const intervals = [];
+  for (const b of list) {
+    total += b.total || 0;
+    mechanicLossCount += b.mechanicLossCount || 0;
+    mechanicLossTotal += b.mechanicLossTotal || 0;
+    if (b.hits?.length) {
+      hitSeeds++;
+      hitCount += b.hits.length;
+      for (const h of b.hits) freq.set(h, (freq.get(h) || 0) + 1);
+      const iv = computeIntervalSec(b.times);
+      if (iv != null) intervals.push(iv);
+    }
+  }
+  const topHits = [...freq.entries()].map(([damage, count]) => ({ damage, count }))
+    .sort((a, b) => b.count - a.count || b.damage - a.damage).slice(0, 6);
+  const intervalSec = intervals.length
+    ? Number((intervals.reduce((a, b) => a + b, 0) / intervals.length).toFixed(3))
+    : null;
+  return {
+    hitCount,
+    hitSeeds,
+    total: Math.round(total),
+    mechanicLossCount,
+    mechanicLossTotal: Math.round(mechanicLossTotal),
+    topHits,
+    intervalSec,
+  };
 }
 
 function analyzeRealHits(events) {
@@ -474,7 +559,7 @@ async function main() {
         if (!ss) continue;
         const opTotalsRuns = new Map();
         const opDeathsRuns = new Map();
-        const opHitsSample = new Map(); // seed 1 的逐击样本用于 L1/L2
+        const opHitsRuns = new Map(); // 全种子逐击样本汇总用于 L1/L2（隔离机制 hpLoss）
         const playerTotals = [];
         let simErrors = 0;
         let hitCaps = 0;
@@ -534,8 +619,9 @@ async function main() {
           for (const [k, d] of deathCounts) {
             opDeathsRuns.set(k, (opDeathsRuns.get(k) || 0) + d);
           }
-          if (sIdx === 0) {
-            for (const [k, b] of hitBuckets) opHitsSample.set(k, summarizeSimHits(b));
+          for (const [k, b] of hitBuckets) {
+            if (!opHitsRuns.has(k)) opHitsRuns.set(k, []);
+            opHitsRuns.get(k).push(b);
           }
         }
 
@@ -546,7 +632,7 @@ async function main() {
           const arr = opTotalsRuns.get(k) || [];
           const meanSimDmg = arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / opts.seeds) : 0;
           const real = realOpStats.get(k) || null;
-          const sHit = opHitsSample.get(k) || null;
+          const sHit = opHitsRuns.has(k) ? summarizeSimHitsAcrossSeeds(opHitsRuns.get(k)) : null;
           const avgDeaths = Number(((opDeathsRuns.get(k) || 0) / opts.seeds).toFixed(2));
           let l1PrimaryAbsErr = null, l1BestAbsErr = null, l2AbsErr = null, l3ErrPct = null, l3AbsErr = null;
           if (real && real.hitCount >= 15 && sHit?.topHits?.length) {
@@ -583,6 +669,10 @@ async function main() {
             simTotal: meanSimDmg,
             realTopHit: real?.topHits?.[0]?.damage || null,
             simTopHit: sHit?.topHits?.[0]?.damage || null,
+            simHitCount: sHit?.hitCount || 0,
+            simHitSeeds: sHit?.hitSeeds || 0,
+            simMechanicLossCount: sHit?.mechanicLossCount || 0,
+            simMechanicLossTotal: sHit?.mechanicLossTotal || 0,
             realInterval: real?.intervalSec || null,
             simInterval: sHit?.intervalSec || null,
             l1PrimaryAbsErr,
@@ -615,7 +705,7 @@ async function main() {
       const opFullRunsT = new Map(); // seat-X:uid -> number[]
       const opAtTRealRunsT = new Map();
       const opDeathsRunsT = new Map();
-      const opHitsSampleT = new Map();
+      const opHitsRunsT = new Map();
       const allUnitMetaT = new Map();
       let simErrorsT = 0;
       let hitCapsT = 0;
@@ -700,8 +790,9 @@ async function main() {
           }
         }
         for (const [k, d] of deathCounts) opDeathsRunsT.set(k, (opDeathsRunsT.get(k) || 0) + d);
-        if (sIdx === 0) {
-          for (const [k, b] of hitBuckets) opHitsSampleT.set(k, summarizeSimHits(b));
+        for (const [k, b] of hitBuckets) {
+          if (!opHitsRunsT.has(k)) opHitsRunsT.set(k, []);
+          opHitsRunsT.get(k).push(b);
         }
       }
 
@@ -779,7 +870,7 @@ async function main() {
         const tRealArr = opAtTRealRunsT.get(k) || [];
         const simFullMean = fullArr.length ? Math.round(fullArr.reduce((a, b) => a + b, 0) / opts.seeds) : 0;
         const simAtTRealMean = tRealArr.length ? Math.round(tRealArr.reduce((a, b) => a + b, 0) / opts.seeds) : 0;
-        const sHit = opHitsSampleT.get(k) || null;
+        const sHit = opHitsRunsT.has(k) ? summarizeSimHitsAcrossSeeds(opHitsRunsT.get(k)) : null;
         const avgDeaths = Number(((opDeathsRunsT.get(k) || 0) / opts.seeds).toFixed(2));
         let l1PrimaryAbsErr = null, l1BestAbsErr = null, l2AbsErr = null;
         if (real.hitCount >= 15 && sHit?.topHits?.length) {
@@ -815,6 +906,10 @@ async function main() {
           simFull: simFullMean,
           realTopHit: real.topHits?.[0]?.damage || null,
           simTopHit: sHit?.topHits?.[0]?.damage || null,
+          simHitCount: sHit?.hitCount || 0,
+          simHitSeeds: sHit?.hitSeeds || 0,
+          simMechanicLossCount: sHit?.mechanicLossCount || 0,
+          simMechanicLossTotal: sHit?.mechanicLossTotal || 0,
           l1PrimaryAbsErr,
           l1BestAbsErr,
           l2AbsErr,
@@ -989,7 +1084,10 @@ async function main() {
   console.log('报告已写入:', opts.outPath);
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exitCode = 1;
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });
+}
