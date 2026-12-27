@@ -366,7 +366,7 @@ try {
     round: 10,
     bandId: 'band_limit',
     commandEffectId: 'aceffect_band_87',
-    waveActions: synthBase.waveActions.map((w) => ({ ...w, count: w.count * 2 })),
+    waveActions: synthBase.waveActions.map((w) => ({ ...w, count: w.count * 4 })),
     // Mon3tr 只乘纯烬艾雅法拉的基础上限，再加正直教官：ceil(20 * 1.3) + 10 = 36
     // 阿米娅 (+1/次)：step=2 -> ceil(36/2)=18 次触发 -> 每盟约 36 + 18 = 54
     // 莱塔尼亚余量 9 + 聚合余量 989 -> 有效总上限 = min(54, 9) + min(54, 989) = 63
