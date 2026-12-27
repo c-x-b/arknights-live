@@ -97,7 +97,7 @@
 #define INVALID_PROCESSTRACE_HANDLE ((TRACEHANDLE)(~(ULONG_PTR)0))
 #endif
 
-#define AK_CAP_VERSION "0.4.4"
+#define AK_CAP_VERSION "0.4.5"
 
 /* Microsoft-Windows-NDIS-PacketCapture: {2ED6006E-4729-4609-B423-3EE7BCD678EF} */
 static const GUID GUID_NDIS_PKTCAP = {
@@ -385,7 +385,7 @@ static void rt_write_status(const cap_runtime_t *rt, const char *status, const c
     fputs(",\"detail\":", fp);
     write_json_escaped(fp, detail ? detail : "");
     if (rt->collapse_hotkey) fputs(",\"collapseHotkey\":true", fp);
-    if (rt->expand_hotkey) fputs(",\"expandHotkey\":true", fp);
+    if (rt->expand_hotkey) fputs(",\"expandHotkey\":true,\"hotkeyVk\":true", fp);
     fputs(",\"pcap\":", fp);
     if (rt->pcap_u8 && rt->pcap_u8[0]) write_json_escaped(fp, rt->pcap_u8);
     else fputs("null", fp);
@@ -568,8 +568,9 @@ typedef struct {
     ULONGLONG last_poll_tick;
     FILETIME fg_modified;
     ULONGLONG fg_check_after;
-    UINT collapse_binding;
-    UINT expand_binding;
+    UINT collapse_binding;       /* (mods << 8) | vk */
+    UINT collapse_event_binding; /* v1/v2 legacy: mods*100+fkey; v3: (mods<<8)|vk */
+    UINT expand_binding;         /* (mods << 8) | vk */
 } ak_hotkeys_t;
 
 /* 0..2: F8 / F9 / F10 (registered only while game/overlay is foreground via fg-active.flag)
@@ -610,10 +611,10 @@ static void hotkeys_sync_key(ak_hotkeys_t *hk, int idx, bool want, ULONGLONG now
             return;
         }
         const UINT mods = idx == AK_HK_COLLAPSE
-            ? hk->collapse_binding / 100
+            ? (hk->collapse_binding >> 8)
             : (idx == AK_HK_EXPAND ? (hk->expand_binding >> 8) : 0U);
         const UINT vk = idx == AK_HK_COLLAPSE
-            ? VK_F1 + hk->collapse_binding % 100 - 1
+            ? (hk->collapse_binding & 0xFFU)
             : (idx == AK_HK_EXPAND ? (hk->expand_binding & 0xFFU) : (UINT)AK_VKEYS[idx]);
         if (RegisterHotKey(NULL, AK_HK_ID_BASE + idx, MOD_NOREPEAT | mods, vk)) {
             hk->registered[idx] = true;
@@ -645,7 +646,7 @@ static int parse_upper_hex_nibble(char c) {
     return -1;
 }
 
-static bool is_allowed_expand_vk(UINT mods, UINT vk) {
+static bool is_allowed_custom_vk(UINT mods, UINT vk) {
     if (mods > 7U) return false;
     if ((vk >= 0x70U && vk <= 0x76U) || vk == 0x7AU) {
         if (vk == 0x73U && (mods & (MOD_ALT | MOD_CONTROL))) return false;
@@ -655,7 +656,15 @@ static bool is_allowed_expand_vk(UINT mods, UINT vk) {
         case 0xBAU: case 0xBBU: case 0xBCU: case 0xBDU: case 0xBEU: case 0xBFU:
         case 0xC0U: case 0xDBU: case 0xDCU: case 0xDDU: case 0xDEU:
         case 0x21U: case 0x22U: case 0x23U: case 0x24U: case 0x2DU:
+        case 0x60U: case 0x61U: case 0x62U: case 0x63U: case 0x64U:
+        case 0x65U: case 0x66U: case 0x67U: case 0x68U: case 0x69U:
+        case 0x6AU: case 0x6BU: case 0x6DU: case 0x6EU: case 0x6FU:
             return true;
+        case 0x09U: /* Tab: require Ctrl+Shift without Alt */
+            return (mods & MOD_CONTROL) != 0U && (mods & MOD_SHIFT) != 0U && (mods & MOD_ALT) == 0U;
+        case 0x20U: /* Space: block bare/Shift/Ctrl-only and Alt+Space system menu */
+            return ((mods & MOD_ALT) != 0U && (mods & (MOD_CONTROL | MOD_SHIFT)) != 0U)
+                || ((mods & MOD_CONTROL) != 0U && (mods & MOD_SHIFT) != 0U);
         default:
             break;
     }
@@ -665,23 +674,47 @@ static bool is_allowed_expand_vk(UINT mods, UINT vk) {
     return false;
 }
 
-static bool parse_collapse_field(const char *s, UINT *out_binding) {
+static bool parse_vk_field(const char *s, UINT *out_binding) {
     *out_binding = 0U;
+    if (s[0] < '0' || s[0] > '7') return false;
+    int hi = parse_upper_hex_nibble(s[1]);
+    int lo = parse_upper_hex_nibble(s[2]);
+    if (hi < 0 || lo < 0) return false;
+    UINT mods = (UINT)(s[0] - '0');
+    UINT vk = (UINT)((hi << 4) | lo);
+    if (vk == 0U) return mods == 0U;
+    if (!is_allowed_custom_vk(mods, vk)) return false;
+    *out_binding = (mods << 8) | vk;
+    return true;
+}
+
+static bool parse_collapse_field(const char *s, UINT *out_vk_binding, UINT *out_legacy_binding) {
+    *out_vk_binding = 0U;
+    *out_legacy_binding = 0U;
     if (s[0] < '0' || s[0] > '7' || s[1] < '0' || s[1] > '1' || s[2] < '0' || s[2] > '9') return false;
     UINT mods = (UINT)(s[0] - '0');
     UINT key = (UINT)((s[1] - '0') * 10 + (s[2] - '0'));
     if (key == 0U) return mods == 0U;
     if ((key > 7U && key != 11U) || (key == 4U && (mods & (MOD_ALT | MOD_CONTROL)))) return false;
-    *out_binding = mods * 100U + key;
+    *out_vk_binding = (mods << 8) | (VK_F1 + key - 1U);
+    *out_legacy_binding = mods * 100U + key;
     return true;
 }
 
 /* Foreground flag protocol (from non-elevated process; strictly revalidated here):
  *   v0 (2 bytes):  "1\n"                 -> collapse=0, expand=0x00C0 (`)
- *   v1 (6 bytes):  "1\nMMM\n"            -> collapse=MMM, expand=0x00C0 (`)
- *   v2 (10 bytes): "1\nMMM\nXHH\n"       -> collapse=MMM (000=off), expand=(X<<8)|HH (000=off) */
-static void parse_foreground_bindings(ak_hotkeys_t *hk, bool *active, UINT *out_collapse, UINT *out_expand) {
+ *   v1 (6 bytes):  "1\nMMM\n"            -> collapse=F-key MMM, expand=0x00C0 (`)
+ *   v2 (10 bytes): "1\nMMM\nXHH\n"       -> collapse=F-key MMM (000=off), expand=(X<<8)|HH (000=off)
+ *   v3 (10 bytes): "2\nXHH\nXHH\n"       -> collapse=(X<<8)|HH (000=off), expand=(X<<8)|HH (000=off) */
+static void parse_foreground_bindings(
+    ak_hotkeys_t *hk,
+    bool *active,
+    UINT *out_collapse,
+    UINT *out_collapse_event,
+    UINT *out_expand
+) {
     *out_collapse = 0U;
+    *out_collapse_event = 0U;
     *out_expand = 0U;
     WIN32_FILE_ATTRIBUTE_DATA file;
     *active = hk->fg_flag_w && GetFileAttributesExW(hk->fg_flag_w, GetFileExInfoStandard, &file)
@@ -697,6 +730,7 @@ static void parse_foreground_bindings(ak_hotkeys_t *hk, bool *active, UINT *out_
     /* Refresh periodically on coarse-timestamp volumes where two edits may share mtime. */
     if (hk->last_poll_tick < hk->fg_check_after && CompareFileTime(&hk->fg_modified, &file.ftLastWriteTime) == 0) {
         *out_collapse = hk->collapse_binding;
+        *out_collapse_event = hk->collapse_event_binding;
         *out_expand = hk->expand_binding;
         return;
     }
@@ -709,37 +743,33 @@ static void parse_foreground_bindings(ak_hotkeys_t *hk, bool *active, UINT *out_
     DWORD n = 0;
     bool ok = ReadFile(f, text, (DWORD)file.nFileSizeLow, &n, NULL) && n == file.nFileSizeLow;
     CloseHandle(f);
-    if (!ok || n < 2U || text[0] != '1' || text[1] != '\n') return;
+    if (!ok || n < 2U || text[1] != '\n') return;
 
     UINT collapse = 0U;
+    UINT collapse_ev = 0U;
     UINT expand = 0x00C0U; /* legacy v0/v1 default: backquote (`) */
-    if (n == 6U) {
-        if (text[5] != '\n' || !parse_collapse_field(text + 2, &collapse)) return;
-    } else if (n == 10U) {
-        if (text[5] != '\n' || text[9] != '\n' || !parse_collapse_field(text + 2, &collapse)) return;
-        if (text[6] < '0' || text[6] > '7') return;
-        int hi = parse_upper_hex_nibble(text[7]);
-        int lo = parse_upper_hex_nibble(text[8]);
-        if (hi < 0 || lo < 0) return;
-        UINT emods = (UINT)(text[6] - '0');
-        UINT evk = (UINT)((hi << 4) | lo);
-        if (evk == 0U) {
-            if (emods != 0U) return;
-            expand = 0U;
-        } else {
-            if (!is_allowed_expand_vk(emods, evk)) return;
-            expand = (emods << 8) | evk;
+    if (text[0] == '2') {
+        if (n != 10U || text[5] != '\n' || text[9] != '\n') return;
+        if (!parse_vk_field(text + 2, &collapse)) return;
+        if (!parse_vk_field(text + 6, &expand)) return;
+        collapse_ev = collapse;
+    } else if (text[0] == '1') {
+        if (n == 6U) {
+            if (text[5] != '\n' || !parse_collapse_field(text + 2, &collapse, &collapse_ev)) return;
+        } else if (n == 10U) {
+            if (text[5] != '\n' || text[9] != '\n' || !parse_collapse_field(text + 2, &collapse, &collapse_ev)) return;
+            if (!parse_vk_field(text + 6, &expand)) return;
         }
-        if (collapse != 0U && expand != 0U) {
-            UINT cmods = collapse / 100U;
-            UINT cvk = VK_F1 + (collapse % 100U) - 1U;
-            if (cmods == emods && cvk == evk) expand = 0U;
-        }
+    } else {
+        return;
     }
+
+    if (collapse != 0U && expand != 0U && collapse == expand) expand = 0U;
 
     hk->fg_modified = file.ftLastWriteTime;
     hk->fg_check_after = hk->last_poll_tick + 500ULL;
     *out_collapse = collapse;
+    *out_collapse_event = collapse_ev;
     *out_expand = expand;
 }
 
@@ -750,11 +780,13 @@ static void hotkeys_poll(ak_hotkeys_t *hk, ULONGLONG now_tick) {
 
     bool want_fg = false;
     UINT binding = 0U;
+    UINT collapse_ev_binding = 0U;
     UINT expand_binding = 0U;
-    parse_foreground_bindings(hk, &want_fg, &binding, &expand_binding);
-    if (binding != hk->collapse_binding) {
+    parse_foreground_bindings(hk, &want_fg, &binding, &collapse_ev_binding, &expand_binding);
+    if (binding != hk->collapse_binding || collapse_ev_binding != hk->collapse_event_binding) {
         hotkeys_sync_key(hk, AK_HK_COLLAPSE, false, now_tick);
         hk->collapse_binding = binding;
+        hk->collapse_event_binding = collapse_ev_binding;
     }
     if (expand_binding != hk->expand_binding) {
         hotkeys_sync_key(hk, AK_HK_EXPAND, false, now_tick);
@@ -777,8 +809,8 @@ static void hotkeys_poll(ak_hotkeys_t *hk, ULONGLONG now_tick) {
             if (idx < 0 || idx >= AK_HK_COUNT || !hk->registered[idx]) continue;
             /* WM_HOTKEY for the previous binding can remain queued after UnregisterHotKey. */
             if (idx == AK_HK_COLLAPSE && (binding == 0U
-                || HIWORD(msg.lParam) != VK_F1 + binding % 100 - 1
-                || (LOWORD(msg.lParam) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) != binding / 100)) continue;
+                || HIWORD(msg.lParam) != (binding & 0xFFU)
+                || (LOWORD(msg.lParam) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) != (binding >> 8))) continue;
             if (idx == AK_HK_EXPAND && (expand_binding == 0U
                 || HIWORD(msg.lParam) != (expand_binding & 0xFFU)
                 || (LOWORD(msg.lParam) & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) != (expand_binding >> 8))) continue;
@@ -795,7 +827,7 @@ static void hotkeys_poll(ak_hotkeys_t *hk, ULONGLONG now_tick) {
 
     for (int i = 0; i < AK_HK_COUNT; i++) {
         if (fired[i] && used + 96 < sizeof(buf)) {
-            UINT ev_binding = i == AK_HK_COLLAPSE ? binding : (i == AK_HK_EXPAND ? expand_binding : 0U);
+            UINT ev_binding = i == AK_HK_COLLAPSE ? collapse_ev_binding : (i == AK_HK_EXPAND ? expand_binding : 0U);
             int n = snprintf(buf + used, sizeof(buf) - used,
                              "{\"k\":\"%s\",\"fg\":\"%llu\",\"t\":%lld,\"binding\":%u}\n",
                              AK_VKEY_NAMES[i], (unsigned long long)fg, (long long)now_ms, ev_binding);

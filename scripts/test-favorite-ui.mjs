@@ -147,23 +147,37 @@ for (const match of [{ official: {} }, { file: a, demo: [] }]) {
   assert.equal(component(MatchBar({ match }), FavoriteButton), undefined);
 }
 assert.equal(component(MatchBar({ board: true }), FavoriteButton), undefined);
-// REQ-039：独立「插件」一级页迁出 PluginManagerSection，设置页保留 3 分页与快捷键/数据目录组件。
+// REQ-039：独立「插件」一级页归入开发者模式门控（仅 devMode 可见），设置页保留 3 分页与录键框/数据目录组件。
 const { Settings, PluginManagerSection, CollapseShortcut, ExpandShortcut, DataDirectory } = mod.exports;
 const careerTree = render();
 const navTabs = nodes(careerTree).filter(n => n.props?.['data-tab']).map(n => n.props['data-tab']);
-assert.deepEqual(navTabs, ['总览', '对局', '插件', '设置'], '未开开发者模式时应显示 总览 | 对局 | 插件 | 设置');
-const devCareerTree = render({ companion: { prefs: {}, devMode: true, devFeatures: true } });
+assert.deepEqual(navTabs, ['总览', '对局', '设置'], '用户模式/未开开发者模式时不应暴露插件与攻略中心');
+assert.equal(
+  nodes(careerTree).some(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane')),
+  false,
+  '非 devFeatures 构建不挂载 plugins-pane',
+);
+const devProps = { companion: { prefs: {}, devMode: true, devFeatures: true } };
+const devCareerTree = render(devProps);
 const devNavTabs = nodes(devCareerTree).filter(n => n.props?.['data-tab']).map(n => n.props['data-tab']);
 assert.deepEqual(devNavTabs, ['总览', '对局', '插件', '攻略中心', '设置'], '开启开发者模式时应显示 5 个一级页');
-const pluginsPane = nodes(careerTree).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane'));
-assert.ok(pluginsPane, '应挂载独立 plugins-pane');
+const pluginsPane = nodes(devCareerTree).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane'));
+assert.ok(pluginsPane, 'devFeatures 下应挂载独立 plugins-pane');
 assert.equal(pluginsPane.props.hidden, true);
 assert.equal(nodes(pluginsPane).filter(n => n.type === PluginManagerSection).length, 1, 'PluginManagerSection 应位于独立插件页');
 assert.equal(nodes(pluginsPane).find(n => n.type === PluginManagerSection).props.active, false);
-nodes(careerTree).find(n => n.props?.['data-tab'] === '插件').props.onClick();
-const activePluginsPane = nodes(render()).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane'));
+nodes(devCareerTree).find(n => n.props?.['data-tab'] === '插件').props.onClick();
+const activePluginsPane = nodes(render(devProps)).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane'));
 assert.equal(activePluginsPane.props.hidden, false, '点击顶栏「插件」应显示 plugins-pane');
 assert.equal(nodes(activePluginsPane).find(n => n.type === PluginManagerSection).props.active, true);
+// 关闭开发者模式自动退回总览并隐藏插件页
+render({ companion: { prefs: {}, devMode: false, devFeatures: true } });
+const afterDevOff = render({ companion: { prefs: {}, devMode: false, devFeatures: true } });
+assert.equal(
+  nodes(afterDevOff).find(n => typeof n.props?.class === 'string' && n.props.class.includes('plugins-pane')).props.hidden,
+  true,
+  '关闭开发者模式后应自动退出并隐藏插件页',
+);
 const settings = Settings(component(render(), Settings).props);
 assert.equal(nodes(settings).filter(n => n.type === PluginManagerSection).length, 0, '设置页不应再挂载 PluginManagerSection');
 for (const section of [CollapseShortcut, ExpandShortcut, DataDirectory]) {

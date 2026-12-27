@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('api', {
   overlayLayoutReset: () => ipcRenderer.invoke('overlay:layout:reset'),
   overlayToggleUnlock: () => ipcRenderer.invoke('overlay:unlock:toggle'),
   overlaySetCalibrating: (on: boolean) => ipcRenderer.invoke('overlay:calibrate:set', on),
+  overlayHotkeysSuspend: (on: boolean) => ipcRenderer.invoke('overlay:hotkeys:suspend', Boolean(on)),
   onOverlayStatus: (cb: (status: unknown) => void) => subscribe('overlay:status', cb),
   onOverlayPrefs: (cb: (prefs: unknown) => void) => subscribe('overlay:prefs', cb),
   simGet: () => ipcRenderer.invoke('sim:get'),
@@ -102,7 +103,8 @@ contextBridge.exposeInMainWorld('api', {
   pluginsSetCompute: (kind: string, id: string | null) => ipcRenderer.invoke('plugins:compute:set', kind, id),
   pluginsSetAudio: (patch: { muted?: boolean; volume?: number }, opts?: { deferSave?: boolean }) =>
     ipcRenderer.invoke('plugins:audio:set', patch, opts),
-  pluginsOpenDir: () => ipcRenderer.invoke('plugins:open-dir'),
+  pluginsOpenDir: (pluginKey?: string) => ipcRenderer.invoke('plugins:open-dir', pluginKey),
+  pluginsReadReadme: (pluginKey: string) => ipcRenderer.invoke('plugins:readme', pluginKey),
   pluginsImportFolder: () => ipcRenderer.invoke('plugins:import-folder'),
   pluginsImportZip: () => ipcRenderer.invoke('plugins:import-zip'),
   onPluginsState: (cb: (snap: any) => void) => subscribe('plugins:state', cb),

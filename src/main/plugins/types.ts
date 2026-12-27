@@ -31,6 +31,8 @@ export const APP_EVENT_TYPES = [
   'sim:leak_warning',
   'bond:tier_up',
   'boss:incoming',
+  'unit:acquired',
+  'item:acquired',
 ] as const;
 
 export type AppEventType = (typeof APP_EVENT_TYPES)[number];
@@ -47,6 +49,14 @@ export interface AppEvent {
   tier?: number;
   remainingSec?: number;
   bossName?: string;
+  unitName?: string;
+  charId?: string;
+  chessKey?: string;
+  isDiy?: boolean;
+  elite?: boolean;
+  itemName?: string;
+  itemKey?: string;
+  gold?: boolean;
   isPreview?: boolean;
 }
 
@@ -78,21 +88,33 @@ export interface ActiveThemePayload {
   revision: number;
 }
 
+export type VoicePlayMode = 'random' | 'sequential' | 'combo';
+
 export interface VoiceTriggerWhen {
   win?: boolean;
   minLeaks?: number;
   minRound?: number;
   bondId?: string;
   minTier?: number;
+  unitName?: string;
+  charId?: string;
+  chessKey?: string;
+  isDiy?: boolean;
+  elite?: boolean;
+  itemName?: string;
+  itemKey?: string;
+  gold?: boolean;
 }
 
 export interface VoiceTriggerRule {
   event: AppEventType;
   clips: string[];
-  mode: 'random' | 'sequential';
+  mode: VoicePlayMode;
   priority: number;
   cooldownMs: number;
   volume: number;
+  comboWindowMs?: number;
+  comboGroup?: string;
   when?: VoiceTriggerWhen;
 }
 
@@ -175,4 +197,11 @@ export interface PluginActionResult {
   ok: boolean;
   error?: string;
   snapshot: PluginRuntimeSnapshot;
+}
+
+export interface PluginReadmeResult {
+  ok: boolean;
+  content: string | null;
+  fileName?: string;
+  error?: string;
 }

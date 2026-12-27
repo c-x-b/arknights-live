@@ -325,7 +325,7 @@ export function Career(props: Props) {
   useEffect(() => {
     if (l.devMode) return;
     setExamples(null);
-    setPage((p) => (p === '攻略中心' ? '总览' : p));
+    setPage((p) => (p === '攻略中心' || p === '插件' ? '总览' : p));
   }, [l.devMode]);
   async function toggleExamples() {
     const next = examples ? null : (await import('./demo')).examples;
@@ -399,7 +399,7 @@ export function Career(props: Props) {
             </a>
             <nav class="top-nav">
               {tabs
-                .filter((tab) => tab !== '攻略中心' || l.devMode)
+                .filter((tab) => (tab !== '攻略中心' && tab !== '插件') || l.devMode)
                 .map((tab) => (
                   <button
                     data-tab={tab}
@@ -766,11 +766,13 @@ export function Career(props: Props) {
               </button>
             </div>
           )}
-          <section class="view-pane plugins-pane" hidden={page !== '插件'}>
-            <div class="plugins-container">
-              <PluginManagerSection active={page === '插件'} />
-            </div>
-          </section>
+          {l.devFeatures && (
+            <section class="view-pane plugins-pane" hidden={page !== '插件' || !l.devMode}>
+              <div class="plugins-container">
+                <PluginManagerSection active={page === '插件' && l.devMode} />
+              </div>
+            </section>
+          )}
           <section class="view-pane settings-pane" hidden={page !== '设置'}>
             <div class="settings-container">
               <div class="settings-page-head">

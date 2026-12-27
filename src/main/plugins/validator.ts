@@ -34,6 +34,7 @@ import {
   PluginRecord,
   SUPPORTED_PLUGIN_KINDS,
   SupportedPluginKind,
+  VoicePlayMode,
   VoiceTriggerRule,
   VoiceTriggerWhen,
 } from './types';
@@ -41,6 +42,7 @@ import {
 const APP_EVENT_SET = new Set<string>(APP_EVENT_TYPES);
 const SUPPORTED_KIND_SET = new Set<string>(SUPPORTED_PLUGIN_KINDS);
 const FUTURE_KIND_SET = new Set<string>(FUTURE_PLUGIN_KINDS);
+const COMBO_GROUP_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export interface ValidatedPluginEntry {
   record: PluginRecord;
@@ -139,7 +141,21 @@ function validateCompat(raw: unknown): { ok: true; compat?: PluginCompat } | { o
 function validateWhen(raw: unknown): { ok: true; when?: VoiceTriggerWhen } | { ok: false; error: string } {
   if (raw === undefined) return { ok: true };
   if (!isPlainObject(raw)) return { ok: false, error: 'when 条件必须是对象' };
-  const allowedKeys = new Set(['win', 'minLeaks', 'minRound', 'bondId', 'minTier']);
+  const allowedKeys = new Set([
+    'win',
+    'minLeaks',
+    'minRound',
+    'bondId',
+    'minTier',
+    'unitName',
+    'charId',
+    'chessKey',
+    'isDiy',
+    'elite',
+    'itemName',
+    'itemKey',
+    'gold',
+  ]);
   for (const k of Object.keys(raw)) {
     if (!allowedKeys.has(k)) {
       return { ok: false, error: `when 包含不支持的条件字段: ${k}` };
@@ -173,6 +189,22 @@ function validateWhen(raw: unknown): { ok: true; when?: VoiceTriggerWhen } | { o
       return { ok: false, error: 'when.minTier 必须是 1..10 的整数' };
     }
     when.minTier = raw.minTier;
+  }
+  for (const key of ['unitName', 'charId', 'chessKey', 'itemName', 'itemKey'] as const) {
+    if (raw[key] !== undefined) {
+      if (typeof raw[key] !== 'string' || !raw[key].trim() || raw[key].length > 64) {
+        return { ok: false, error: `when.${key} 必须是不超过 64 字符的非空字符串` };
+      }
+      when[key] = raw[key].trim();
+    }
+  }
+  for (const key of ['isDiy', 'elite', 'gold'] as const) {
+    if (raw[key] !== undefined) {
+      if (typeof raw[key] !== 'boolean') {
+        return { ok: false, error: `when.${key} 必须是布尔值` };
+      }
+      when[key] = raw[key];
+    }
   }
   return { ok: true, when };
 }
@@ -291,13 +323,40 @@ function validateVoiceTriggers(
       if (!sampleClipUrl) sampleClipUrl = url;
     }
 
-    let mode: 'random' | 'sequential' = 'random';
+    let mode: VoicePlayMode = 'random';
     if (item.mode !== undefined) {
-      if (item.mode !== 'random' && item.mode !== 'sequential') {
-        errors.push(`${tag} (${event}): mode 仅支持 "random" 或 "sequential"`);
+      if (item.mode !== 'random' && item.mode !== 'sequential' && item.mode !== 'combo') {
+        errors.push(`${tag} (${event}): mode 仅支持 "random"、"sequential" 或 "combo"`);
       } else {
         mode = item.mode;
       }
+    }
+
+    let comboWindowMs: number | undefined;
+    if (item.comboWindowMs !== undefined) {
+      if (
+        typeof item.comboWindowMs !== 'number' ||
+        !Number.isFinite(item.comboWindowMs) ||
+        item.comboWindowMs < 0 ||
+        item.comboWindowMs > 300000
+      ) {
+        errors.push(`${tag} (${event}): comboWindowMs 必须是 0..300000 毫秒`);
+      } else {
+        comboWindowMs = Math.round(item.comboWindowMs);
+      }
+    }
+
+    let comboGroup: string | undefined;
+    if (item.comboGroup !== undefined) {
+      if (typeof item.comboGroup !== 'string' || !COMBO_GROUP_RE.test(item.comboGroup.trim())) {
+        errors.push(`${tag} (${event}): comboGroup 必须是 1..64 位字母、数字、短横线或下划线`);
+      } else {
+        comboGroup = item.comboGroup.trim();
+      }
+    }
+
+    if ((comboWindowMs !== undefined || comboGroup !== undefined) && mode !== 'combo') {
+      errors.push(`${tag} (${event}): comboWindowMs / comboGroup 仅在 mode="combo" 时有效`);
     }
 
     let priority = 50;
@@ -341,6 +400,8 @@ function validateVoiceTriggers(
         priority,
         cooldownMs,
         volume,
+        ...(comboWindowMs !== undefined ? { comboWindowMs } : {}),
+        ...(comboGroup !== undefined ? { comboGroup } : {}),
         ...(whenRes.when ? { when: whenRes.when } : {}),
       });
     }

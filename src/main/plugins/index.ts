@@ -70,12 +70,21 @@ export function registerPluginIpc(opts: RegisterPluginIpcOptions): void {
     }
     return manager.setAudioSettings(safePatch, opts?.deferSave ? { deferSave: true } : undefined);
   });
-  ipcMain.handle('plugins:open-dir', async () => {
-    const dir = manager.ensurePluginsDir();
-    if (shell && typeof shell.openPath === 'function') {
-      await shell.openPath(dir);
+  ipcMain.handle('plugins:readme', (_e, pluginKey: unknown) => {
+    if (typeof pluginKey !== 'string' || !pluginKey.trim()) {
+      return { ok: false, content: null, error: '缺少插件标识' };
     }
-    return dir;
+    return manager.readPluginReadme(pluginKey.trim());
+  });
+  ipcMain.handle('plugins:open-dir', async (_e, pluginKey?: unknown) => {
+    const target =
+      typeof pluginKey === 'string' && pluginKey.trim()
+        ? manager.resolveInstalledPluginDir(pluginKey.trim()) ?? manager.ensurePluginsDir()
+        : manager.ensurePluginsDir();
+    if (shell && typeof shell.openPath === 'function') {
+      await shell.openPath(target);
+    }
+    return target;
   });
 
   const handleImport = async (mode: 'folder' | 'zip'): Promise<PluginImportResult> => {

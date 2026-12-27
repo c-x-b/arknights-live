@@ -231,6 +231,7 @@ export interface StudioBridgeApi {
   overlayLayoutReset: () => Promise<OverlayPreferences | null>;
   overlayToggleUnlock: () => Promise<boolean>;
   overlaySetCalibrating: (on: boolean) => Promise<void>;
+  overlayHotkeysSuspend?: (on: boolean) => Promise<void>;
   onOverlayStatus: (cb: (status: OverlayRuntimeStatus) => void) => () => void;
   onOverlayPrefs: (cb: (prefs: OverlayPreferences) => void) => () => void;
   simGet: () => Promise<SimViewState | null>;
@@ -267,7 +268,8 @@ export interface StudioBridgeApi {
     patch: Partial<import('../../src/main/plugins/types').PluginAudioSettings>,
     opts?: { deferSave?: boolean },
   ) => Promise<import('../../src/main/plugins/types').PluginRuntimeSnapshot>;
-  pluginsOpenDir?: () => Promise<string>;
+  pluginsOpenDir?: (pluginKey?: string) => Promise<string>;
+  pluginsReadReadme?: (pluginKey: string) => Promise<import('../../src/main/plugins/types').PluginReadmeResult>;
   pluginsImportFolder?: () => Promise<import('../../src/main/plugins/types').PluginImportResult>;
   pluginsImportZip?: () => Promise<import('../../src/main/plugins/types').PluginImportResult>;
   onPluginsState?: (

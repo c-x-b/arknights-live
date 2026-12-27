@@ -457,8 +457,8 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
   };
   const simEnabled = simPrefs?.enabled ?? true;
   const expandHint = overlayPrefs?.expandShortcut === ''
-    ? '已禁用；可恢复默认 `（反引号）或改为其他安全键位。赛前切换 Ban 位，常规休整期展开/收起全波敌情'
-    : '默认 `（反引号）。适配无反引号键盘，赛前切换 Ban 位，常规休整期展开/收起全波敌情';
+    ? '已禁用；点击右侧录键框按下安全键位或点「默认」恢复 `（反引号）。赛前切换 Ban 位，常规休整期展开/收起全波敌情'
+    : '默认 `（反引号）。点击右侧录键框直接按下快捷键录入（符号/功能/导航/小键盘可单按，字母/数字/Tab/Space 需组合修饰键）';
   return (
     <div class="companion settings-tabbed">
       <div class="settings-tabs" role="tablist" aria-label="设置分类">
@@ -525,7 +525,7 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
             <Toggle label="收起悬浮窗" checked={overlayPrefs?.collapsed ?? false}
               change={(collapsed) => onOverlayPrefsPatch({ collapsed })} />
           </Row>
-          <Row title="收起 / 恢复全局快捷键" hint="默认 F7。快捷键被占用时，可点顶部按钮恢复或更换组合">
+          <Row title="收起 / 恢复全局快捷键" hint="默认 F7。点击右侧录键框直接按下快捷键录入；被占用时可点顶部恢复按钮或更换组合">
             <CollapseShortcut
               value={overlayPrefs?.collapseShortcut}
               conflictWith={overlayPrefs?.expandShortcut}
@@ -818,7 +818,7 @@ export function Settings({ children, ...props }: CompanionProps & { children?: C
             </button>
           </Row>
           {devFeatures && (
-            <Row title="开发者模式" hint="显示攻略中心、演示预览、悬浮窗预览和原始收包信息">
+            <Row title="开发者模式" hint="显示插件管理、攻略中心、演示预览、悬浮窗预览和原始收包信息">
               <Toggle label="开发者模式" checked={devMode} change={props.onToggleDevMode} />
             </Row>
           )}

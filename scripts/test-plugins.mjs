@@ -31,6 +31,7 @@ const {
   validatePluginDirectory,
 } = require(path.join(root, 'dist/main/plugins/index.js'));
 const { OverlayController } = require(path.join(root, 'dist/main/overlay-window.js'));
+const { loadChessData } = require(path.join(root, 'dist/engine/chess.js'));
 const { writeZipFile } = require(path.join(root, 'scripts/build-patch.js'));
 
 const themeRuntime = await import('../ui/shared/theme-runtime.ts');
@@ -1022,6 +1023,696 @@ test('渲染层 theme-runtime 热切换、错误自动回退与 OverlayControlle
     ctrl.dispose();
   } finally {
     fs.rmSync(path.dirname(tmpPrefs), { recursive: true, force: true });
+  }
+});
+
+test('REQ-039: PluginManager.readPluginReadme / resolveInstalledPluginDir 安全读取与防穿越/防超大', () => {
+  const base = makeTempDir('ak-plg-readme-');
+  const pluginsDir = path.join(base, 'plugins');
+  try {
+    writeFiles(path.join(pluginsDir, 'theme-doc'), {
+      ...createMockThemeFiles('theme-doc'),
+      'README.md': '\uFEFF# 主题说明\n\n支持 **三窗热切换** 与 `ak-plugin://`。',
+    });
+    writeFiles(path.join(pluginsDir, 'theme-nodoc'), createMockThemeFiles('theme-nodoc'));
+    writeFiles(path.join(pluginsDir, 'theme-bigdoc'), {
+      ...createMockThemeFiles('theme-bigdoc'),
+      'README.md': 'x'.repeat(130 * 1024),
+    });
+    writeFiles(path.join(pluginsDir, 'theme-dirreadme'), createMockThemeFiles('theme-dirreadme'));
+    fs.mkdirSync(path.join(pluginsDir, 'theme-dirreadme', 'README.md'), { recursive: true });
+    writeFiles(path.join(pluginsDir, 'theme-symreadme'), createMockThemeFiles('theme-symreadme'));
+    const secretMd = path.join(base, 'secret.md');
+    fs.writeFileSync(secretMd, '# outside secret', 'utf8');
+    let createdSym = false;
+    try {
+      fs.symlinkSync(secretMd, path.join(pluginsDir, 'theme-symreadme', 'README.md'), 'file');
+      createdSym = true;
+    } catch {
+      /* 非提权 Windows 无 Developer Mode 时忽略文件软链创建 */
+    }
+
+    const mgr = new PluginManager({ pluginsDir, currentAppVersion: '0.3.2' });
+    const okRes = mgr.readPluginReadme('theme-doc');
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.fileName, 'README.md');
+    assert.ok(okRes.content && okRes.content.startsWith('# 主题说明'));
+
+    const noneRes = mgr.readPluginReadme('theme-nodoc');
+    assert.equal(noneRes.ok, true);
+    assert.equal(noneRes.content, null);
+
+    const dirRes = mgr.readPluginReadme('theme-dirreadme');
+    assert.equal(dirRes.ok, true);
+    assert.equal(dirRes.content, null, '名为 README.md 的目录应被忽略');
+
+    if (createdSym) {
+      const symRes = mgr.readPluginReadme('theme-symreadme');
+      assert.equal(symRes.ok, false, '符号链接 README.md 必须被安全拦截');
+    }
+
+    const bigRes = mgr.readPluginReadme('theme-bigdoc');
+    assert.equal(bigRes.ok, false);
+    assert.match(bigRes.error, /体积超限/);
+
+    assert.equal(mgr.readPluginReadme('../outside').ok, false);
+    assert.equal(mgr.resolveInstalledPluginDir('../outside'), null);
+    assert.ok(mgr.resolveInstalledPluginDir('theme-doc')?.endsWith('theme-doc'));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+await testAsync('REQ-039: VS Code 风格插件页（方案 A 语音控制、内置分组、搜索筛选、启停与 SafeReadme 无 XSS）', async () => {
+  const { buildSync } = await import('esbuild');
+  const { outputFiles } = buildSync({
+    absWorkingDir: root,
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    tsconfig: 'tsconfig.ui.json',
+    loader: { '.css': 'empty' },
+    external: ['preact/hooks'],
+    stdin: {
+      resolveDir: root,
+      loader: 'ts',
+      contents: `
+        export { PluginManagerSection } from './ui/studio/settings/PluginManagerSection';
+        export { SafeReadme } from './ui/studio/settings/SafeReadme';
+      `,
+    },
+  });
+
+  const snap = {
+    pluginsDir: 'C:\\plugins',
+    revision: 1,
+    activeThemeId: null,
+    activeVoiceId: 'voice-demo',
+    activeTheme: null,
+    activeVoice: { pluginId: 'voice-demo', name: '演示语音', version: '1.0.0', volumeScale: 1, defaultCooldownMs: 3000, triggers: [], sampleClipUrl: 'ak-plugin://voice-demo/a.ogg', revision: 1 },
+    audio: { muted: false, volume: 0.8 },
+    fallbackNotice: null,
+    computeNotices: {},
+    plugins: [
+      { id: 'theme-ice', dirName: 'theme-ice', status: 'ready', enabled: false, manifest: { id: 'theme-ice', name: '雪境主题', version: '1.0.0', apiVersion: 1, kind: 'theme', author: 'Dev', description: '冷灰浅色主题', entry: 'tokens.css', permissions: ['ui:tokens'] }, errors: [], warnings: [], stats: { tokenCount: 12 } },
+      { id: 'voice-demo', dirName: 'voice-demo', status: 'ready', enabled: true, manifest: { id: 'voice-demo', name: '演示语音', version: '1.2.0', apiVersion: 1, kind: 'voice', author: 'Lab', description: '战术事件语音', entry: 'triggers.json', permissions: ['audio:events'] }, errors: [], warnings: [], stats: { triggerCount: 4, clipCount: 9 } },
+    ],
+  };
+  let statePush;
+  const toggled = [];
+  let readmeCalls = 0;
+  const api = {
+    pluginsState: async () => snap,
+    onPluginsState: (cb) => { statePush = cb; return () => {}; },
+    pluginsReadReadme: async (key) => {
+      readmeCalls++;
+      return { ok: true, fileName: 'README.md', content: `# ${key}\n\n<script>alert(1)</script> **安全** [外链](javascript:alert(1))` };
+    },
+    pluginsSetTheme: async (id) => { toggled.push(['theme', id]); return { ok: true, snapshot: { ...snap, activeThemeId: id } }; },
+    pluginsSetVoice: async (id) => { toggled.push(['voice', id]); return { ok: true, snapshot: { ...snap, activeVoiceId: id } }; },
+    pluginsOpenDir: async () => 'C:\\plugins',
+  };
+  let slots = [], cursor = 0, effects = [];
+  const hooks = {
+    useState(init) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init;
+      return [slots[i], (next) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+    },
+    useRef: (init) => (slots[cursor++] ??= { current: init }),
+    useMemo: (fn) => fn(),
+    useEffect(fn, deps) {
+      const i = cursor++;
+      if (deps && slots[i] && deps.length === slots[i].deps?.length && deps.every((v, n) => v === slots[i].deps[n])) return;
+      effects.push(() => {
+        slots[i]?.cleanup?.();
+        slots[i] = { deps, cleanup: fn() };
+      });
+    },
+  };
+  const mod = {};
+  new Function('module', 'require', 'window', outputFiles[0].text)(
+    mod,
+    (name) => { assert.equal(name, 'preact/hooks'); return hooks; },
+    { api, addEventListener() {}, removeEventListener() {} },
+  );
+  const { PluginManagerSection, SafeReadme } = mod.exports;
+  const nodes = (t) => (Array.isArray(t) ? t.flatMap(nodes) : t?.props ? [t, ...nodes(t.props.children)] : [t]);
+  const textOf = (t) => nodes(t).filter((x) => typeof x === 'string').join('');
+  const renderSec = (active = true) => { cursor = 0; effects = []; const tree = PluginManagerSection({ active }); effects.forEach((f) => f()); return tree; };
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  // 隐藏态（active=false）不应预加载 README
+  renderSec(false);
+  statePush(snap);
+  renderSec(false);
+  await settle();
+  assert.equal(readmeCalls, 0, '插件页隐藏时不应后台重复读盘加载 README');
+
+  let tree = renderSec(true);
+  await settle();
+  tree = renderSec(true);
+  assert.equal(readmeCalls, 1);
+  // 音量拖动推送新 revision 时不应重新加载 README 或闪空
+  statePush({ ...snap, revision: 2, audio: { muted: false, volume: 0.6 } });
+  tree = renderSec(true);
+  await settle();
+  assert.equal(readmeCalls, 1, '音频/状态推送不得触发 README 重读与闪烁');
+  // 切离插件页再切回时，同一插件未重载不应重复读盘
+  renderSec(false);
+  tree = renderSec(true);
+  await settle();
+  assert.equal(readmeCalls, 1, '切页回访同一插件且未重载不得重复读盘');
+  // 默认选中首个已安装插件（theme-ice）-> 方案 A 不应显示语音控制条
+  assert.equal(nodes(tree).some((n) => n?.props?.['data-plugin-audio-bar'] !== undefined), false, '主题详情不应显示语音控制条');
+  assert.equal(nodes(tree).filter((n) => n?.props?.['data-plugin-group'] === 'builtin').length, 1, '应默认展开内置分组');
+  // 切换选中 voice-demo -> 方案 A 显示语音控制条 + 加载 README
+  nodes(tree).find((n) => n?.props?.['data-plugin-item'] === 'voice-demo').props.onClick();
+  tree = renderSec(true);
+  await settle();
+  tree = renderSec(true);
+  assert.equal(readmeCalls, 2);
+  assert.equal(nodes(tree).some((n) => n?.props?.['data-plugin-audio-bar'] !== undefined), true, '语音详情应显示方案 A 播报控制条');
+  // 折叠内置分组
+  nodes(tree).find((n) => n?.props?.['data-plugin-builtin-toggle'] !== undefined).props.onClick();
+  tree = renderSec(true);
+  assert.equal(nodes(tree).some((n) => n?.props?.['data-plugin-group'] === 'builtin'), false, '内置分组应可折叠');
+  // 快捷启停按钮生效
+  nodes(tree).find((n) => n?.props?.['data-plugin-toggle'] === 'theme-ice').props.onClick({ stopPropagation() {} });
+  await settle();
+  assert.deepEqual(toggled[0], ['theme', 'theme-ice']);
+
+  // SafeReadme 零 HTML/script 注入、拦截 javascript: 链接 + 防死循环回归（带空格 info string / 4反引号 / 行首行内三反引号）
+  const mdTree = SafeReadme({
+    markdown: [
+      '# 标题',
+      '',
+      '<script>alert(1)</script> [点我](javascript:alert(1)) [官网](https://example.com)',
+      '',
+      '```ts title="demo"',
+      'const x = 1;',
+      '```',
+      '',
+      '````md',
+      '```nested```',
+      '````',
+      '',
+      '```inline``` 普通段落不死循环',
+    ].join('\n'),
+  });
+  assert.equal(nodes(mdTree).some((n) => n?.type === 'script' || n?.type === 'a'), false, 'SafeReadme 不得生成 script 或原始 a 标签');
+  assert.equal(nodes(mdTree).some((n) => n?.props?.dangerouslySetInnerHTML), false);
+  assert.equal(nodes(mdTree).filter((n) => n?.type === 'pre').length, 2, '带空格 info string 与 4 反引号围栏均应正确解析');
+  assert.match(textOf(mdTree), /标题/);
+  assert.match(textOf(mdTree), /普通段落不死循环/);
+});
+
+test('语音扩展：unit:acquired / item:acquired 增量追踪、跨版本棋子键、乐观过滤与中途基线保护', () => {
+  const chessData = loadChessData(root);
+  const tracker = new AppEventTracker(chessData);
+
+  const makeSnap = (overrides = {}) => ({
+    gameVersion: 'V3_1_1',
+    round: 1,
+    phase: 'prep',
+    hp: 30,
+    mySeat: 1,
+    viewingSeat: null,
+    layoutPending: false,
+    battle: null,
+    boss: null,
+    covenants: [],
+    board: [],
+    bench: [],
+    beq: [],
+    ...overrides,
+  });
+
+  // 1) 开局入局 + 乐观占位负 ID 不得触发，真实正 ID 到来只触发一次
+  const ev1 = tracker.onViewState(
+    makeSnap({
+      round: 1,
+      bench: [{ slot: 0, id: -1, c: 294, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: '', eq: [], eqn: [], d: '', dn: -1 }],
+      beq: [{ slot: 0, id: -1, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] }],
+    }),
+    1000,
+  );
+  assert.equal(ev1.some((e) => e.type === 'unit:acquired' || e.type === 'item:acquired'), false, '乐观负 ID 不应触发');
+
+  // 2) 真实 DIY 普通干员入场 -> 触发 isDiy=true, elite=false
+  const ev2 = tracker.onViewState(
+    makeSnap({
+      round: 5,
+      bench: [{ slot: 0, id: 1001, c: 294, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: '', eq: [], eqn: [], d: '', dn: -1 }],
+    }),
+    2000,
+  );
+  const diyNormal = ev2.find((e) => e.type === 'unit:acquired');
+  assert.ok(diyNormal);
+  assert.equal(diyNormal.isDiy, true);
+  assert.equal(diyNormal.elite, false);
+  assert.equal(diyNormal.chessKey, 'chess_char_6_diy1_a');
+  assert.equal(diyNormal.unitName, '维什戴尔');
+
+  // 3) 休整期拖到场上不重复触发；随后博士投影同实体晋升精二触发 elite=true
+  const evMove = tracker.onViewState(
+    makeSnap({
+      round: 5,
+      board: [{ x: 2, y: 2, id: 1001, c: 294, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: '', eq: [], eqn: [], d: '→', dn: 1 }],
+    }),
+    2500,
+  );
+  assert.equal(evMove.some((e) => e.type === 'unit:acquired'), false, '拖动位置不得重复触发');
+
+  const evPromote = tracker.onViewState(
+    makeSnap({
+      round: 6,
+      board: [{ x: 2, y: 2, id: 1001, c: 306, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: 'b', eq: [], eqn: [], d: '→', dn: 1 }],
+    }),
+    3000,
+  );
+  const diyElite = evPromote.find((e) => e.type === 'unit:acquired');
+  assert.ok(diyElite);
+  assert.equal(diyElite.isDiy, true);
+  assert.equal(diyElite.elite, true);
+  assert.equal(diyElite.chessKey, 'chess_char_6_diy1_a');
+
+  // 4) 3 投资人激活 + 缪尔赛思同时产出 2 个转职蛋（337）
+  const evEggs = tracker.onViewState(
+    makeSnap({
+      round: 6,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+      board: [{ x: 2, y: 2, id: 1001, c: 306, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: 'b', eq: [], eqn: [], d: '→', dn: 1 }],
+      bench: [{ slot: 0, id: 1002, c: 274, n: '缪尔赛思', av: 'char_249_mlyss', lv: 6, star: '', eq: [], eqn: [], d: '', dn: -1 }],
+      beq: [
+        { slot: 0, id: 5001, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+        { slot: 1, id: 5002, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+      ],
+    }),
+    4000,
+  );
+  assert.equal(evEggs.filter((e) => e.type === 'bond:tier_up' && e.bondId === 'investShip').length, 1);
+  assert.equal(evEggs.filter((e) => e.type === 'unit:acquired' && e.unitName === '缪尔赛思' && e.isDiy === false).length, 1);
+  const eggEvents = evEggs.filter((e) => e.type === 'item:acquired');
+  assert.equal(eggEvents.length, 2);
+  assert.equal(eggEvents[0].itemKey, 'chess_item_6_03_e_a');
+  assert.equal(eggEvents[0].itemName, '变形同构体');
+
+  // 5) 转职蛋装上干员后又卖干员回备战席（实体号 5001 不变）不应重复触发；切看队友视角也不触发
+  const evReappear = tracker.onViewState(
+    makeSnap({
+      round: 6,
+      beq: [{ slot: 0, id: 5001, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] }],
+    }),
+    5000,
+  );
+  assert.equal(evReappear.some((e) => e.type === 'item:acquired'), false);
+
+  const evTeammate = tracker.onViewState(
+    makeSnap({
+      round: 6,
+      viewingSeat: 2,
+      board: [{ x: 1, y: 1, id: 9999, c: 307, n: '逻各斯', av: 'char_4133_logos', lv: 6, star: 'b', eq: [], eqn: [], d: '→', dn: 1 }],
+      beq: [{ slot: 0, id: 9998, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] }],
+    }),
+    5500,
+  );
+  assert.equal(evTeammate.length, 0, '切看队友视角不得派发事件');
+
+  // 6) 中途加入（round > 1 且首帧 layoutPending=true）-> 首帧真实布局仅建基线不刷屏，后续 V3_1 旧编号 335 仍正确识别为变形同构体
+  const midTracker = new AppEventTracker(chessData);
+  assert.equal(midTracker.onViewState(makeSnap({ gameVersion: 'V3_1', round: 7, layoutPending: true }), 6000).length, 0);
+  const evFirstLayout = midTracker.onViewState(
+    makeSnap({
+      gameVersion: 'V3_1',
+      round: 7,
+      layoutPending: false,
+      board: [{ x: 1, y: 1, id: 2001, c: 304, n: '自带精二', av: 'char_1035_wisdel', lv: 6, star: 'b', eq: [], eqn: [], d: '→', dn: 1 }],
+      beq: [{ slot: 0, id: 6001, c: 335, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] }],
+    }),
+    6500,
+  );
+  assert.equal(evFirstLayout.some((e) => e.type === 'unit:acquired' || e.type === 'item:acquired'), false, '中途首次拿到真实布局不应历史刷屏');
+
+  const evV31Egg = midTracker.onViewState(
+    makeSnap({
+      gameVersion: 'V3_1',
+      round: 7,
+      layoutPending: false,
+      board: [{ x: 1, y: 1, id: 2001, c: 304, n: '自带精二', av: 'char_1035_wisdel', lv: 6, star: 'b', eq: [], eqn: [], d: '→', dn: 1 }],
+      beq: [
+        { slot: 0, id: 6001, c: 335, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+        { slot: 1, id: 6002, c: 335, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+      ],
+    }),
+    7000,
+  );
+  assert.equal(evV31Egg.length, 1);
+  assert.equal(evV31Egg[0].type, 'item:acquired');
+  assert.equal(evV31Egg[0].itemKey, 'chess_item_6_03_e_a');
+
+  // 7) R1 审查回归：中途加入收到未同步空快照（syncedAt:null, layoutPending:false）不得提前置 primed
+  const preSyncTracker = new AppEventTracker(chessData);
+  assert.equal(
+    preSyncTracker.onViewState(makeSnap({ round: 7, syncedAt: null, layoutPending: false }), 8000).length,
+    0,
+  );
+  const evRealSync = preSyncTracker.onViewState(
+    makeSnap({
+      round: 7,
+      syncedAt: 8500,
+      layoutPending: false,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+      board: [
+        { x: 2, y: 2, id: 3001, c: 306, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: 'b', eq: ['变形同'], eqn: ['变形同构体'], d: '→', dn: 1 },
+      ],
+      beq: [{ slot: 0, id: 7001, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] }],
+    }),
+    8500,
+  );
+  assert.equal(
+    evRealSync.some((e) => e.type === 'bond:tier_up' || e.type === 'unit:acquired' || e.type === 'item:acquired'),
+    false,
+    '未同步空快照后的首帧权威同步不得历史刷屏',
+  );
+
+  // 8) R1 审查回归：中途 prime 时已穿在身上的转职蛋，后续卖掉该干员退回 beq 不得误报 item:acquired
+  const evSoldReturn = preSyncTracker.onViewState(
+    makeSnap({
+      round: 8,
+      syncedAt: 9000,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+      board: [],
+      beq: [
+        { slot: 0, id: 7001, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+        { slot: 1, id: 7002, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+      ],
+    }),
+    9000,
+  );
+  assert.equal(evSoldReturn.some((e) => e.type === 'item:acquired'), false, '卖出已持装备干员退回 beq 不得误报新获得');
+
+  // 9) R1 审查回归：观战队友时调用 prime()（或 mySeat=null 且 viewingSeat=2），切回自身视角不得刷 bond:tier_up/unit/item
+  const specTracker = new AppEventTracker(chessData);
+  specTracker.prime(
+    makeSnap({
+      round: 8,
+      syncedAt: 9500,
+      mySeat: null,
+      viewingSeat: 2,
+      covenants: [{ id: 'yanShip', name: '炎', tier: 2, active: true }],
+    }),
+  );
+  const evBackSelf = specTracker.onViewState(
+    makeSnap({
+      round: 8,
+      syncedAt: 9600,
+      mySeat: 1,
+      viewingSeat: null,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+      board: [{ x: 1, y: 1, id: 4001, c: 306, n: '维什戴尔', av: 'char_1035_wisdel', lv: 6, star: 'b', eq: [], eqn: [], d: '→', dn: 1 }],
+    }),
+    9600,
+  );
+  assert.equal(
+    evBackSelf.some((e) => e.type === 'bond:tier_up' || e.type === 'unit:acquired' || e.type === 'item:acquired'),
+    false,
+    '观战态 prime 后切回本机视角不得刷历史盟约/干员/装备',
+  );
+
+  // 10) R2 审查回归：中途加入收到 syncedAt 非空但 layoutPending=true 且 covenants 为空时，不得提前置 bondsPrimed
+  const pendingBondTracker = new AppEventTracker(chessData);
+  assert.equal(
+    pendingBondTracker.onViewState(makeSnap({ round: 7, syncedAt: 9700, layoutPending: true, covenants: [] }), 9700).length,
+    0,
+  );
+  const evResolvedBond = pendingBondTracker.onViewState(
+    makeSnap({
+      round: 7,
+      syncedAt: 9800,
+      layoutPending: false,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+    }),
+    9800,
+  );
+  assert.equal(evResolvedBond.some((e) => e.type === 'bond:tier_up'), false, 'layoutPending 解除后的首帧已有盟约不得误报');
+
+  // 11) R2 审查回归：已知实体从干员卸回 beq 与同帧新获得同名装备同时发生时，新装备不得被误吞
+  const sameFrameReturnEv = preSyncTracker.onViewState(
+    makeSnap({
+      round: 8,
+      syncedAt: 9200,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+      board: [{ x: 2, y: 2, id: 3002, c: 274, n: '缪尔赛思', av: 'char_249_mlyss', lv: 6, star: '', eq: ['变形同'], eqn: ['变形同构体'], d: '→', dn: 1 }],
+      beq: [{ slot: 0, id: 7001, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] }],
+    }),
+    9200,
+  );
+  assert.equal(sameFrameReturnEv.some((e) => e.type === 'item:acquired'), false);
+  const evReturnPlusNew = preSyncTracker.onViewState(
+    makeSnap({
+      round: 8,
+      syncedAt: 9300,
+      covenants: [{ id: 'investShip', name: '投资人', tier: 1, active: true }],
+      board: [],
+      beq: [
+        { slot: 0, id: 7001, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+        { slot: 1, id: 7002, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+        { slot: 2, id: 7003, c: 337, n: '变形同', full: '变形同构体', gold: false, av: '', lv: 6, eqn: [] },
+      ],
+    }),
+    9300,
+  );
+  assert.equal(evReturnPlusNew.filter((e) => e.type === 'item:acquired').length, 1, '同帧旧蛋退回与新蛋获得并存时，新蛋 #7003 必须正常触发');
+});
+
+test('语音扩展：combo 起手与跨规则连胡衔接、多蛋冷却吞重与超时回起手', () => {
+  const dir = makeTempDir('ak-plg-naiwa-');
+  try {
+    const packDir = path.join(dir, 'voice-naiwa');
+    const clips = ['audio/laugh-01.ogg', 'audio/laugh-02.ogg', 'audio/laugh-03.ogg', 'audio/laugh-04.ogg'];
+    writeFiles(packDir, {
+      'plugin.json': JSON.stringify({
+        id: 'voice-naiwa',
+        name: '奶蛙大笑语音包',
+        version: '0.1.0',
+        apiVersion: 1,
+        kind: 'voice',
+        entry: 'triggers.json',
+        permissions: ['audio:events'],
+      }),
+      'triggers.json': JSON.stringify({
+        volumeScale: 1,
+        defaultCooldownMs: 3000,
+        triggers: [
+          { event: 'bond:tier_up', when: { bondId: 'investShip', minTier: 1 }, clips, mode: 'combo', comboGroup: 'laugh', comboWindowMs: 15000, priority: 85, cooldownMs: 3000 },
+          { event: 'unit:acquired', when: { isDiy: true, elite: true }, clips, mode: 'combo', comboGroup: 'laugh', comboWindowMs: 15000, priority: 85, cooldownMs: 800 },
+          { event: 'item:acquired', when: { itemKey: 'chess_item_6_03_e_a' }, clips, mode: 'combo', comboGroup: 'laugh', comboWindowMs: 15000, priority: 85, cooldownMs: 3000 },
+        ],
+      }),
+      'audio/laugh-01.ogg': Buffer.from('OggS mock 1'),
+      'audio/laugh-02.ogg': Buffer.from('OggS mock 2'),
+      'audio/laugh-03.ogg': Buffer.from('OggS mock 3'),
+      'audio/laugh-04.ogg': Buffer.from('OggS mock 4'),
+    });
+
+    const validated = validatePluginDirectory(packDir, { requireDirNameMatchId: true, currentAppVersion: '0.3.2' });
+    assert.equal(validated.record.status, 'ready', validated.record.errors.join('; '));
+    assert.ok(validated.voicePayload);
+
+    // 非法 comboGroup / 非布尔 isDiy / 非 combo 模式配置 comboGroup 均应被拒绝
+    const badDir = path.join(dir, 'voice-bad-combo');
+    writeFiles(badDir, {
+      'plugin.json': JSON.stringify({
+        id: 'voice-bad-combo',
+        name: '非法连击',
+        version: '1.0.0',
+        apiVersion: 1,
+        kind: 'voice',
+        entry: 'triggers.json',
+        permissions: ['audio:events'],
+      }),
+      'triggers.json': JSON.stringify({
+        triggers: [
+          { event: 'unit:acquired', when: { isDiy: 'yes' }, clips: ['a.ogg'], mode: 'combo', comboGroup: 'bad group!' },
+          { event: 'item:acquired', clips: ['a.ogg'], mode: 'random', comboGroup: 'laugh', comboWindowMs: 5000 },
+        ],
+      }),
+      'a.ogg': Buffer.from('OggS'),
+    });
+    const badRes = validatePluginDirectory(badDir, { currentAppVersion: '0.3.2' });
+    assert.equal(badRes.record.status, 'error');
+    assert.ok(badRes.record.errors.some((e) => e.includes('mode="combo"')));
+
+    let now = 10000;
+    const players = [];
+    const bus = new audioBusMod.PluginAudioBus({
+      now: () => now,
+      createPlayer: (url) => {
+        const p = { url, volume: 1, paused: false, onended: null, onerror: null, play() {}, pause() { this.paused = true; } };
+        players.push(p);
+        return p;
+      },
+    });
+    bus.configure({ ...validated.voicePayload, revision: 1 }, { muted: false, volume: 0.8 });
+
+    // 第 1 发：3 投资人 -> 播放最经典 laugh-01 起手
+    const r1 = bus.dispatch({ type: 'bond:tier_up', timestamp: now, round: 6, bondId: 'investShip', tier: 1 });
+    assert.equal(r1.queued, true);
+    assert.match(r1.clipUrl, /laugh-01\.ogg$/);
+
+    // 第 2 发（仍在播 laugh-01）：3 投资人买缪尔赛思出 2 个蛋 -> 第 1 个蛋衔接 laugh-02，第 2 个蛋被 3000ms CD 吞掉
+    now += 1000;
+    const r2a = bus.dispatch({ type: 'item:acquired', timestamp: now, round: 6, itemKey: 'chess_item_6_03_e_a', itemName: '变形同构体' });
+    const r2b = bus.dispatch({ type: 'item:acquired', timestamp: now, round: 6, itemKey: 'chess_item_6_03_e_a', itemName: '变形同构体' });
+    assert.equal(r2a.queued, true);
+    assert.match(r2a.clipUrl, /laugh-02\.ogg$/);
+    assert.equal(r2b.queued, false);
+    assert.equal(r2b.reason, 'cooldown');
+
+    // 第 3 发（仍在播 laugh-01）：自带干员精二 -> 衔接 laugh-03；普通非精二自带干员不触发
+    now += 500;
+    const rNoMatch = bus.dispatch({ type: 'unit:acquired', timestamp: now, round: 6, isDiy: true, elite: false, unitName: '维什戴尔' });
+    assert.equal(rNoMatch.queued, false);
+    assert.equal(rNoMatch.reason, 'no-match');
+    const r3 = bus.dispatch({ type: 'unit:acquired', timestamp: now, round: 6, isDiy: true, elite: true, unitName: '维什戴尔' });
+    assert.equal(r3.queued, true);
+    assert.match(r3.clipUrl, /laugh-03\.ogg$/);
+
+    // 依次播完 laugh-01 -> laugh-02 -> laugh-03
+    assert.equal(players.length, 1);
+    now += 3000;
+    players[0].onended();
+    assert.equal(players.length, 2);
+    assert.match(players[1].url, /laugh-02\.ogg$/);
+    now += 2200;
+    players[1].onended();
+    assert.equal(players.length, 3);
+    assert.match(players[2].url, /laugh-03\.ogg$/);
+    now += 2200;
+    players[2].onended();
+
+    // 播完 5 秒后（< 15s comboWindowMs）再触发自带干员精二 -> 衔接 laugh-04
+    now += 5000;
+    const r4 = bus.dispatch({ type: 'unit:acquired', timestamp: now, round: 7, isDiy: true, elite: true, unitName: '逻各斯' });
+    assert.equal(r4.queued, true);
+    assert.match(r4.clipUrl, /laugh-04\.ogg$/);
+    now += 2100;
+    players[3].onended();
+
+    // 播完 4 秒后（仍在 15s 窗内）第 5 连击 -> 从 laugh-02 循环续接（不回起手）
+    now += 4000;
+    const r5 = bus.dispatch({ type: 'item:acquired', timestamp: now, round: 7, itemKey: 'chess_item_6_03_e_a', itemName: '变形同构体' });
+    assert.equal(r5.queued, true);
+    assert.match(r5.clipUrl, /laugh-02\.ogg$/);
+    now += 2200;
+    players[4].onended();
+
+    // 静音超过 15 秒（20 秒后）-> 重置回经典 laugh-01 起手
+    now += 20000;
+    const rReset = bus.dispatch({ type: 'item:acquired', timestamp: now, round: 9, itemKey: 'chess_item_6_03_e_a', itemName: '变形同构体' });
+    assert.equal(rReset.queued, true);
+    assert.match(rReset.clipUrl, /laugh-01\.ogg$/);
+    now += 2100;
+    players[5].onended();
+
+    // R1 审查回归：同组不同优先级排队重排、队列淘汰与 stopAll/试听打断均不得错序或跳过起手
+    const edgePlayers = [];
+    let edgeNow = 0; // 从 0 开始同步验证 lastEndedAt=null 防哨兵误判
+    const edgeBus = new audioBusMod.PluginAudioBus({
+      now: () => edgeNow,
+      maxQueueSize: 1,
+      createPlayer: (url) => {
+        const p = { url, volume: 1, paused: false, onended: null, onerror: null, play() {}, pause() { this.paused = true; } };
+        edgePlayers.push(p);
+        return p;
+      },
+    });
+    const baseUrl = 'ak-plugin://voice-edge/';
+    edgeBus.configure(
+      {
+        pluginId: 'voice-edge',
+        name: 'Edge',
+        version: '1.0.0',
+        volumeScale: 1,
+        defaultCooldownMs: 0,
+        sampleClipUrl: `${baseUrl}c1.ogg`,
+        revision: 1,
+        triggers: [
+          { event: 'round:prep_start', clips: [`${baseUrl}other.ogg`], mode: 'sequential', priority: 75, cooldownMs: 0, volume: 1 },
+          { event: 'bond:tier_up', clips: [`${baseUrl}c1.ogg`, `${baseUrl}c2.ogg`], mode: 'combo', comboGroup: 'g', comboWindowMs: 0, priority: 70, cooldownMs: 0, volume: 1 },
+          { event: 'unit:acquired', clips: [`${baseUrl}c1.ogg`, `${baseUrl}c2.ogg`], mode: 'combo', comboGroup: 'g', comboWindowMs: 0, priority: 80, cooldownMs: 0, volume: 1 },
+          { event: 'item:acquired', clips: [`${baseUrl}solo.ogg`], mode: 'combo', comboGroup: 'solo', comboWindowMs: 5000, priority: 50, cooldownMs: 0, volume: 1 },
+        ],
+      },
+      { muted: false, volume: 0.8 },
+    );
+    // 先播非连击（prio 75），再进 combo prio 70，再进更高 prio 80 同组 combo 淘汰 prio 70 -> 真正开播必须仍为 c1 起手而非 c2
+    edgeBus.dispatch({ type: 'round:prep_start', timestamp: edgeNow, round: 1 });
+    edgeBus.dispatch({ type: 'bond:tier_up', timestamp: edgeNow, round: 1 });
+    edgeBus.dispatch({ type: 'unit:acquired', timestamp: edgeNow, round: 1 });
+    edgePlayers[0].onended();
+    assert.match(edgePlayers[1].url, /c1\.ogg$/, '队内淘汰与重排后首次实际播放必须仍为 c1 起手');
+    // 播放中再排队一个同组 combo，即使 comboWindowMs=0 且时钟推进 1ms，直连队列也应衔接 c2
+    edgeBus.dispatch({ type: 'bond:tier_up', timestamp: edgeNow, round: 1 });
+    edgeNow += 1;
+    edgePlayers[1].onended();
+    assert.match(edgePlayers[2].url, /c2\.ogg$/, 'comboWindowMs=0 时直连排队片段应衔接 c2');
+    // stopAll / 试听打断应重置连击状态，下次回到 c1 起手
+    edgeBus.stopAll();
+    edgeNow += 1;
+    edgeBus.dispatch({ type: 'bond:tier_up', timestamp: edgeNow, round: 2 });
+    assert.match(edgePlayers[3].url, /c1\.ogg$/, 'stopAll 后必须重置回 c1 起手');
+    edgePlayers[3].onended();
+    // 单片段 combo 规则不应出现除以零或异常，重复触发稳定播放 solo.ogg
+    const rSolo1 = edgeBus.dispatch({ type: 'item:acquired', timestamp: edgeNow, round: 2 });
+    assert.equal(rSolo1.queued, true);
+    assert.match(rSolo1.clipUrl, /solo\.ogg$/);
+    edgePlayers[4].onended();
+    const rSolo2 = edgeBus.dispatch({ type: 'item:acquired', timestamp: edgeNow, round: 2 });
+    assert.equal(rSolo2.queued, true);
+    assert.match(rSolo2.clipUrl, /solo\.ogg$/);
+    edgePlayers[5].onended();
+    // 播放出错（含同步抛错与异步 onerror）应回滚步数不吞起手，且后续排队片段应以 c1 起手
+    const failPlayers = [];
+    let failCount = 0;
+    const failBus = new audioBusMod.PluginAudioBus({
+      now: () => 5000,
+      createPlayer: (url) => {
+        failCount += 1;
+        if (failCount === 1) throw new Error('autoplay blocked');
+        const p = { url, volume: 1, onended: null, onerror: null, play() {}, pause() {} };
+        failPlayers.push(p);
+        return p;
+      },
+    });
+    failBus.configure(
+      {
+        pluginId: 'voice-fail',
+        name: 'Fail',
+        version: '1.0.0',
+        volumeScale: 1,
+        defaultCooldownMs: 0,
+        sampleClipUrl: `${baseUrl}c1.ogg`,
+        revision: 1,
+        triggers: [
+          { event: 'item:acquired', clips: [`${baseUrl}c1.ogg`, `${baseUrl}c2.ogg`], mode: 'combo', comboGroup: 'f', comboWindowMs: 10000, priority: 80, cooldownMs: 0, volume: 1 },
+        ],
+      },
+      { muted: false, volume: 0.8 },
+    );
+    failBus.dispatch({ type: 'item:acquired', timestamp: 5000, round: 1 });
+    failBus.dispatch({ type: 'item:acquired', timestamp: 5500, round: 1 });
+    failBus.dispatch({ type: 'item:acquired', timestamp: 5600, round: 1 });
+    assert.equal(failPlayers.length, 1);
+    assert.match(failPlayers[0].url, /c1\.ogg$/, '同步抛错后下次仍应播放 c1 起手');
+    // 异步 onerror 触发时，队内后续片段必须仍以 c1 起手而非跳到 c2
+    failPlayers[0].onerror();
+    assert.equal(failPlayers.length, 2);
+    assert.match(failPlayers[1].url, /c1\.ogg$/, '异步 onerror 回滚后排队片段必须仍以 c1 起手');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

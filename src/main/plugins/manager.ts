@@ -13,7 +13,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { importPluginFromFolder, importPluginFromZip } from './importer';
 import type { PluginAssetResolver, PluginAssetScope } from './protocol';
-import { ALLOWED_AUDIO_MIME, ALLOWED_IMAGE_MIME, MAX_SCANNED_PLUGINS, isValidPluginId } from './security';
+import {
+  ALLOWED_AUDIO_MIME,
+  ALLOWED_IMAGE_MIME,
+  MAX_README_BYTES,
+  MAX_SCANNED_PLUGINS,
+  isStrictlyInsideDir,
+  isValidPluginId,
+  resolveSafePluginFile,
+} from './security';
 import {
   ActiveThemePayload,
   ActiveVoicePayload,
@@ -23,6 +31,7 @@ import {
   PluginActionResult,
   PluginAudioSettings,
   PluginImportResult,
+  PluginReadmeResult,
   PluginRecord,
   PluginRegistryState,
   PluginRuntimeSnapshot,
@@ -118,6 +127,85 @@ export class PluginManager implements PluginAssetResolver {
   ensurePluginsDir(): string {
     fs.mkdirSync(this.pluginsDir, { recursive: true });
     return this.pluginsDir;
+  }
+
+  /** 按已扫描记录解析单个插件目录（严格校验位于 pluginsDir 内且非符号链接，防止任意路径打开）。 */
+  resolveInstalledPluginDir(pluginKey: string): string | null {
+    if (typeof pluginKey !== 'string' || !pluginKey.trim()) return null;
+    const key = pluginKey.trim();
+    const rec = this.records.find((r) => r.id === key || r.dirName === key);
+    if (!rec || !rec.dirName) return null;
+    const candidate = path.join(this.pluginsDir, rec.dirName);
+    if (!isStrictlyInsideDir(this.pluginsDir, candidate)) return null;
+    try {
+      const lst = fs.lstatSync(candidate);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) return null;
+      const rootReal = fs.realpathSync(this.pluginsDir);
+      const real = fs.realpathSync(candidate);
+      if (!isStrictlyInsideDir(rootReal, real)) return null;
+      return real;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 安全读取已安装插件目录根部 README.md（防穿越/符号链接/超大文件，前端仅安全纯文本结构渲染）。 */
+  readPluginReadme(pluginKey: string): PluginReadmeResult {
+    const dir = this.resolveInstalledPluginDir(pluginKey);
+    if (!dir) {
+      return { ok: false, content: null, error: '未找到对应的已安装插件目录' };
+    }
+    let matchedName: string | null = null;
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const found = entries.find((e) => !e.isDirectory() && e.name.toLowerCase() === 'readme.md');
+      if (found) matchedName = found.name;
+    } catch {
+      return { ok: false, content: null, error: '无法读取插件目录内容' };
+    }
+    if (!matchedName) {
+      return { ok: true, content: null };
+    }
+    const safe = resolveSafePluginFile(dir, matchedName, {
+      allowedExtensions: ['.md'],
+      maxBytes: MAX_README_BYTES,
+    });
+    if (!safe.ok) {
+      return { ok: false, content: null, error: safe.error };
+    }
+    let fd = -1;
+    try {
+      fd = fs.openSync(safe.realPath, 'r');
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) {
+        return { ok: false, content: null, error: '目标不是常规文件' };
+      }
+      if (st.size > MAX_README_BYTES) {
+        return { ok: false, content: null, error: `文件体积超限 (${st.size} > ${MAX_README_BYTES} 字节): ${matchedName}` };
+      }
+      const buf = Buffer.allocUnsafe(MAX_README_BYTES + 1);
+      let total = 0;
+      while (total < buf.length) {
+        const n = fs.readSync(fd, buf, total, buf.length - total, total);
+        if (n <= 0) break;
+        total += n;
+      }
+      if (total > MAX_README_BYTES) {
+        return { ok: false, content: null, error: `文件体积超限 (> ${MAX_README_BYTES} 字节): ${matchedName}` };
+      }
+      const content = buf.subarray(0, total).toString('utf8').replace(/^\uFEFF/, '');
+      return { ok: true, content, fileName: matchedName };
+    } catch {
+      return { ok: false, content: null, error: '读取 README.md 失败' };
+    } finally {
+      if (fd >= 0) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
 
   hasActiveVoicePack(): boolean {

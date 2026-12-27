@@ -17,6 +17,7 @@ const VERSION_HASH_RE = /^[0-9a-f]{1,16}$/;
 const ALLOWED_VERSION_QUERY_RE = /^\?v=[0-9a-f]{1,16}$/;
 
 export const MAX_MANIFEST_BYTES = 64 * 1024;
+export const MAX_README_BYTES = 128 * 1024;
 export const MAX_THEME_CSS_BYTES = 256 * 1024;
 export const MAX_TRIGGERS_JSON_BYTES = 128 * 1024;
 export const MAX_ASSET_FILE_BYTES = 15 * 1024 * 1024;

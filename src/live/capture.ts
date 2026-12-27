@@ -51,6 +51,7 @@ export interface CaptureStatus {
   etwWarmup?: boolean;
   collapseHotkey?: boolean;
   expandHotkey?: boolean;
+  hotkeyVk?: boolean;
 }
 
 const VIRTUAL_RE =
@@ -583,11 +584,16 @@ export class LiveCapture {
   static encodeForegroundFlag = encodeForegroundFlag;
 
   /** 仅在游戏或悬浮层位于前台时写 fg-active.flag，返回当前收起键绑定编号。 */
-  setForegroundCapture(active: boolean, accelerator = 'F7', expandAccelerator?: string): number {
+  setForegroundCapture(
+    active: boolean,
+    accelerator = 'F7',
+    expandAccelerator?: string,
+    opts?: { v3?: boolean },
+  ): number {
     try {
       if (active) {
         fs.mkdirSync(this.opts.dir, { recursive: true });
-        const { flag, collapseBinding } = LiveCapture.encodeForegroundFlag(accelerator, expandAccelerator);
+        const { flag, collapseBinding } = LiveCapture.encodeForegroundFlag(accelerator, expandAccelerator, opts);
         fs.writeFileSync(this.fgFlagFile, flag, 'utf8');
         return collapseBinding;
       } else {
@@ -771,6 +777,7 @@ export class LiveCapture {
         ...(localProxy ? { localProxy } : {}),
         ...(j.collapseHotkey === true ? { collapseHotkey: true } : {}),
         ...(j.expandHotkey === true ? { expandHotkey: true } : {}),
+        ...(j.hotkeyVk === true ? { hotkeyVk: true } : {}),
         ...(j.etwWarmup === true ? { etwWarmup: true } : {}),
         ...(typeof j.etwStats === 'string' && j.etwStats ? { etwStats: j.etwStats.slice(0, 2048) } : {}),
       };

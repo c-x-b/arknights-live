@@ -27,6 +27,7 @@ import { WindowGrabber } from '../live/windows';
 import { VideoRecorder } from '../live/video';
 import { watchWindow } from '../live/window-watch';
 import { CollapseHotkey } from './collapse-hotkey';
+import { encodeLegacyCollapseBinding, isLegacyExpandSupported, toElectronAccelerator } from '../engine/collapse-shortcut';
 import { OverlayController } from './overlay-window';
 import { pickAutoGameWindow, summarizeWindowDiagnostics } from './overlay-geometry';
 import type { GuideService } from './review-window';
@@ -364,7 +365,17 @@ function createWindow(): void {
         }
       });
   });
+  win.on('hide', () => {
+    if (hotkeysSuspendedForRecording) {
+      hotkeysSuspendedForRecording = false;
+      syncManagedHotkeys();
+    }
+  });
   win.on('closed', () => {
+    if (hotkeysSuspendedForRecording) {
+      hotkeysSuspendedForRecording = false;
+      syncManagedHotkeys();
+    }
     overlayController?.dispose();
     disposePipelines();
     win = null;
@@ -675,6 +686,7 @@ const expandHotkey = new CollapseHotkey(safeRegisterShortcut, safeUnregisterShor
 });
 let lastCollapseShortcut = '';
 let lastExpandShortcut = '`';
+let hotkeysSuspendedForRecording = false;
 let hotkeyRetryTimer: NodeJS.Timeout | null = null;
 
 function clearHotkeyRetry(): void {
@@ -686,10 +698,23 @@ function clearHotkeyRetry(): void {
 
 function syncManagedHotkeys(retryAttempt = 0): void {
   clearHotkeyRetry();
+  const hasElevated = Boolean(live && live.hasElevatedHotkeys());
+  if (hotkeysSuspendedForRecording) {
+    collapseHotkey.sync('');
+    expandHotkey.sync('');
+    safeUnregisterShortcut('F8');
+    safeUnregisterShortcut('F9');
+    safeUnregisterShortcut('F10');
+    safeUnregisterShortcut('Escape');
+    if (hasElevated) {
+      live!.setForegroundCapture?.(false);
+      live!.setEscapeCapture?.(false);
+    }
+    return;
+  }
   const fgActive = overlayController?.isForegroundActive() ?? false;
   const escActive = overlayController?.isEscapeCaptureActive() ?? false;
   const inPreview = overlayController?.isPreviewMode?.() ?? false;
-  const hasElevated = Boolean(live && live.hasElevatedHotkeys());
   const useElevated = hasElevated && !inPreview;
 
   const prefs = overlayController?.getPreferences();
@@ -697,14 +722,17 @@ function syncManagedHotkeys(retryAttempt = 0): void {
   const expandShortcut = prefs?.expandShortcut ?? '`';
   lastCollapseShortcut = shortcut;
   lastExpandShortcut = expandShortcut;
-  const nativeCollapse = useElevated && live!.hasElevatedCollapse();
-  const nativeExpand = useElevated && live!.hasElevatedExpand();
+  const nativeHotkeyVk = useElevated && Boolean(live!.hasElevatedHotkeyVk?.());
+  const nativeCollapse = useElevated && (nativeHotkeyVk || (live!.hasElevatedCollapse() && (!shortcut || encodeLegacyCollapseBinding(shortcut) > 0)));
+  const nativeExpand = useElevated && (nativeHotkeyVk || (live!.hasElevatedExpand() && (!expandShortcut || isLegacyExpandSupported(expandShortcut))));
   // 开发预览没有游戏窗口采样，切出应用时也要交还自定义快捷键。
   const previewFocused = !inPreview || Boolean(BrowserWindow.getFocusedWindow());
   const collapseActive = fgActive && !nativeCollapse && previewFocused;
   const expandActive = fgActive && (!nativeExpand ? (!useElevated || expandShortcut !== '`') : false) && previewFocused;
-  let anyFailed = !collapseHotkey.sync(collapseActive ? shortcut : '');
-  if (!expandHotkey.sync(expandActive ? expandShortcut : '')) anyFailed = true;
+  const collapseElectron = toElectronAccelerator(shortcut);
+  const expandElectron = toElectronAccelerator(expandShortcut);
+  let anyFailed = !collapseHotkey.sync(collapseActive ? collapseElectron : '');
+  if (!expandHotkey.sync(expandActive ? expandElectron : '')) anyFailed = true;
 
   if (useElevated) {
     safeUnregisterShortcut('F8');
@@ -881,6 +909,7 @@ app.whenReady().then(() => {
   });
   const appIcon = loadAppIcon();
   chess = loadChessData(appPaths.appRoot);
+  appEventTracker.setChessData(chess);
   fs.mkdirSync(appPaths.recordsDir, { recursive: true });
   fs.mkdirSync(appPaths.logsDir, { recursive: true });
 
@@ -1208,6 +1237,13 @@ app.whenReady().then(() => {
   ipcMain.handle('overlay:drawer:state', (_e, on: unknown) => { overlayController?.setDrawerOpen(Boolean(on)); });
   ipcMain.handle('overlay:modal:open', (_e, tab: unknown) => { overlayController?.openModal(tab); });
   ipcMain.handle('overlay:wave-plan:toggle', () => { overlayController?.toggleWavePlanExpand('ui'); });
+  ipcMain.handle('overlay:hotkeys:suspend', (_e, on: unknown) => {
+    const next = Boolean(on);
+    if (hotkeysSuspendedForRecording !== next) {
+      hotkeysSuspendedForRecording = next;
+      syncManagedHotkeys();
+    }
+  });
   ipcMain.handle('overlay:calibrate:set', (_e, on: unknown) => { overlayController?.setCalibrating(Boolean(on)); });
   ipcMain.handle('overlay:open-studio', () => {
     showMainWindow();
@@ -1747,7 +1783,7 @@ app.whenReady().then(() => {
     });
     session.on('hotkey', (ev: { key: string; fg: string }) => {
       if (live !== session) return;
-      if (ev.key === '`' && !session.hasElevatedExpand() && overlayController?.getPreferences().expandShortcut !== '`') {
+      if (ev.key === '`' && !session.hasElevatedExpand() && !session.hasElevatedHotkeyVk?.() && overlayController?.getPreferences().expandShortcut !== '`') {
         return;
       }
       if (overlayController?.isActive()) {
@@ -2005,6 +2041,10 @@ app.whenReady().then(() => {
   syncManagedHotkeys();
 
   app.on('browser-window-blur', () => {
+    if (hotkeysSuspendedForRecording) {
+      hotkeysSuspendedForRecording = false;
+      syncManagedHotkeys();
+    }
     if (overlayController?.isPreviewMode()) {
       collapseHotkey.sync('');
       expandHotkey.sync('');

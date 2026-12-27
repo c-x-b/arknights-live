@@ -159,7 +159,12 @@
   .settings-tabpanel {display:flex;flex-direction:column;gap:18px;}
   .shortcut-editor {display:flex;flex-direction:column;align-items:flex-end;gap:5px;min-width:0;width:100%;}
   .shortcut-controls {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;width:100%;}
-  .shortcut-controls .st-select {flex:0 1 auto;min-width:104px;max-width:185px;}
+  .shortcut-recorder {height:28px;min-width:176px;max-width:250px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--line-strong);background:var(--bg);color:var(--text);font-family:var(--label-font),monospace;font-size:12px;text-align:center;white-space:nowrap;cursor:pointer;transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease),color var(--dur) var(--ease);}
+  .shortcut-recorder:hover:not(:disabled) {border-color:var(--text-2);background:var(--surface-2);}
+  .shortcut-recorder:focus-visible {outline:1px solid var(--accent);outline-offset:1px;}
+  .shortcut-recorder.is-recording {border-color:var(--accent);background:var(--accent-dim);color:var(--accent);font-weight:600;}
+  .shortcut-recorder.is-empty {color:var(--muted);}
+  .shortcut-recorder:disabled {opacity:.45;cursor:default;}
   .shortcut-error {font-size:11.5px;color:var(--loss);line-height:1.35;text-align:right;}
   @media (max-width:720px) {
     .companion .setting-control:has(select) {width:100%;}

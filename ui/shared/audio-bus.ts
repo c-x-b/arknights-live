@@ -3,7 +3,8 @@
  *
  * 特性：
  * - 未启用语音包或静音时直接短路返回，零 Audio 对象开销；
- * - 支持随机（防连续重复）/ 顺序轮播、条件过滤（when）、单规则冷却节流（cooldownMs）；
+ * - 支持随机（防连续重复）/ 顺序轮播 / 连击衔接（combo：首段起手，窗口内连续触发自动衔接后续片段，可跨规则共享 comboGroup）；
+ * - 支持条件过滤（when）、单规则冷却节流（cooldownMs）；
  * - 串行队列防叠音（上限 3 条防积压），高优先级事件（如 Boss / 漏怪预警）可抢占低优先级播报；
  * - 实时调节主音量时完整保留各规则自身 ruleVolume 与队列中待播片段的实时倍率；
  * - 支持设置页一键试听与停止（带异步播放失败回调）。
@@ -45,13 +46,28 @@ export interface PreviewClipCallbacks {
   onError?: (reason: string) => void;
 }
 
+const DEFAULT_COMBO_WINDOW_MS = 12000;
+
+interface ComboSpec {
+  key: string;
+  clips: string[];
+  windowMs: number;
+}
+
 interface QueuedClip {
   url: string;
   ruleVolume: number;
   priority: number;
+  combo?: ComboSpec;
   isPreview?: boolean;
   previewScale?: number;
   callbacks?: PreviewClipCallbacks;
+}
+
+interface ComboGroupState {
+  step: number;
+  playing: boolean;
+  lastEndedAt: number | null;
 }
 
 function defaultCreatePlayer(url: string): AudioPlayerLike {
@@ -77,6 +93,14 @@ export function matchesVoiceRule(rule: VoiceTriggerRule, event: AppEvent): boole
   if (w.minRound !== undefined && (typeof event.round !== 'number' || event.round < w.minRound)) return false;
   if (w.bondId !== undefined && event.bondId !== w.bondId) return false;
   if (w.minTier !== undefined && (typeof event.tier !== 'number' || event.tier < w.minTier)) return false;
+  if (w.unitName !== undefined && event.unitName !== w.unitName) return false;
+  if (w.charId !== undefined && event.charId !== w.charId) return false;
+  if (w.chessKey !== undefined && event.chessKey !== w.chessKey) return false;
+  if (w.isDiy !== undefined && event.isDiy !== w.isDiy) return false;
+  if (w.elite !== undefined && event.elite !== w.elite) return false;
+  if (w.itemName !== undefined && event.itemName !== w.itemName) return false;
+  if (w.itemKey !== undefined && event.itemKey !== w.itemKey) return false;
+  if (w.gold !== undefined && event.gold !== w.gold) return false;
   return true;
 }
 
@@ -92,6 +116,7 @@ export class PluginAudioBus {
   private lastPlayedAt = new Map<number, number>();
   private seqCursor = new Map<number, number>();
   private lastRandomClip = new Map<number, number>();
+  private comboState = new Map<string, ComboGroupState>();
 
   private queue: QueuedClip[] = [];
   private activePlayer: AudioPlayerLike | null = null;
@@ -127,6 +152,7 @@ export class PluginAudioBus {
       this.lastPlayedAt.clear();
       this.seqCursor.clear();
       this.lastRandomClip.clear();
+      this.comboState.clear();
       this.stopAll();
       return;
     }
@@ -134,6 +160,9 @@ export class PluginAudioBus {
     if (!this.voicePack || this.settings.muted || this.settings.volume <= 0) {
       if (!this.activeClip?.isPreview) {
         this.stopAll();
+      } else {
+        this.queue = [];
+        this.comboState.clear();
       }
     } else if (this.activePlayer && this.activeClip) {
       this.activePlayer.volume = this.computeVolumeForClip(this.activeClip);
@@ -176,13 +205,26 @@ export class PluginAudioBus {
 
     if (!chosen) return { queued: false, reason: 'cooldown' };
 
-    const clipUrl = this.pickClip(chosen.index, chosen.rule);
+    let clipUrl: string | null = null;
+    let comboSpec: ComboSpec | undefined;
+    if (chosen.rule.mode === 'combo') {
+      const clips = chosen.rule.clips;
+      if (clips && clips.length > 0) {
+        const key = chosen.rule.comboGroup ? `group:${chosen.rule.comboGroup}` : `rule:${chosen.index}`;
+        const windowMs = chosen.rule.comboWindowMs ?? DEFAULT_COMBO_WINDOW_MS;
+        comboSpec = { key, clips, windowMs };
+        clipUrl = this.predictComboClipUrl(comboSpec, ts);
+      }
+    } else {
+      clipUrl = this.pickClip(chosen.index, chosen.rule);
+    }
     if (!clipUrl) return { queued: false, reason: 'no-match' };
 
     const item: QueuedClip = {
       url: clipUrl,
       ruleVolume: clamp01(chosen.rule.volume),
       priority: chosen.rule.priority,
+      ...(comboSpec ? { combo: comboSpec } : {}),
     };
 
     if (this.computeVolumeForClip(item) <= 0) return { queued: false, reason: 'muted' };
@@ -193,7 +235,7 @@ export class PluginAudioBus {
     }
 
     this.lastPlayedAt.set(chosen.index, ts);
-    return { queued: true, clipUrl, ruleIndex: chosen.index };
+    return { queued: true, clipUrl: item.url, ruleIndex: chosen.index };
   }
 
   /** 设置页试听：不受冷却限制，立刻打断当前播放并播放指定片段。 */
@@ -213,6 +255,7 @@ export class PluginAudioBus {
 
   stopAll(): void {
     this.queue = [];
+    this.comboState.clear();
     if (this.activePlayer) {
       const player = this.activePlayer;
       const clip = this.activeClip;
@@ -234,6 +277,68 @@ export class PluginAudioBus {
     this.lastPlayedAt.clear();
     this.seqCursor.clear();
     this.lastRandomClip.clear();
+    this.comboState.clear();
+  }
+
+  private isComboActive(st: ComboGroupState | undefined, windowMs: number, ts: number, chainedFromKey?: string, key?: string): boolean {
+    if (!st || st.step <= 0) return false;
+    if (chainedFromKey && key && chainedFromKey === key) return true;
+    if (st.playing) return true;
+    return st.lastEndedAt !== null && ts >= st.lastEndedAt && ts - st.lastEndedAt <= windowMs;
+  }
+
+  private clipForComboStep(clips: string[], step: number): string {
+    if (step <= 0 || clips.length <= 1) return clips[0];
+    return clips[1 + ((step - 1) % (clips.length - 1))];
+  }
+
+  /** 仅用于 dispatch 返回值预览：实际播放片段在 startPlayback 时按真实播放顺序权威结算，避免队内重排或淘汰导致错序。 */
+  private predictComboClipUrl(spec: ComboSpec, ts: number): string {
+    const st = this.comboState.get(spec.key);
+    const queuedSame = this.queue.filter((q) => q.combo?.key === spec.key).length;
+    const baseStep = this.isComboActive(st, spec.windowMs, ts) ? st!.step : 0;
+    return this.clipForComboStep(spec.clips, baseStep + queuedSame);
+  }
+
+  /** 在真正开始播放时原子推进连击状态，返回回滚句柄（播放出错时恢复步数，防止故障吞起手）。 */
+  private beginComboPlayback(
+    spec: ComboSpec,
+    ts: number,
+    chainedFromKey?: string,
+  ): { url: string; prevStep: number; prevEndedAt: number | null } {
+    const st = this.comboState.get(spec.key);
+    const prevStep = st?.step ?? 0;
+    const prevEndedAt = st?.lastEndedAt ?? null;
+    const inCombo = this.isComboActive(st, spec.windowMs, ts, chainedFromKey, spec.key);
+    const stepForClip = inCombo ? prevStep : 0;
+    const url = this.clipForComboStep(spec.clips, stepForClip);
+    this.comboState.set(spec.key, {
+      step: stepForClip + 1,
+      playing: true,
+      lastEndedAt: prevEndedAt,
+    });
+    return { url, prevStep, prevEndedAt };
+  }
+
+  private endComboPlayback(
+    spec: ComboSpec | undefined,
+    opts: { failed?: boolean; prevStep: number; prevEndedAt: number | null },
+  ): void {
+    if (!spec) return;
+    const st = this.comboState.get(spec.key);
+    if (!st) return;
+    if (opts.failed) {
+      if (opts.prevStep <= 0 && opts.prevEndedAt === null) {
+        this.comboState.delete(spec.key);
+      } else {
+        st.step = opts.prevStep;
+        st.playing = false;
+        st.lastEndedAt = opts.prevEndedAt;
+      }
+      return;
+    }
+    st.playing = false;
+    st.lastEndedAt = this.now();
   }
 
   private pickClip(ruleIndex: number, rule: VoiceTriggerRule): string | null {
@@ -265,7 +370,8 @@ export class PluginAudioBus {
     }
 
     const activePriority = this.activeClip?.priority ?? -1;
-    if (item.priority >= activePriority + this.preemptPriorityGap) {
+    const sameComboGroup = Boolean(item.combo && this.activeClip?.combo && item.combo.key === this.activeClip.combo.key);
+    if (!sameComboGroup && item.priority >= activePriority + this.preemptPriorityGap) {
       const prev = this.activePlayer;
       const prevClip = this.activeClip;
       this.activePlayer = null;
@@ -276,6 +382,13 @@ export class PluginAudioBus {
         prev.pause();
       } catch {
         /* ignore */
+      }
+      if (prevClip?.combo) {
+        const st = this.comboState.get(prevClip.combo.key);
+        if (st) {
+          st.playing = false;
+          st.lastEndedAt = this.now();
+        }
       }
       prevClip?.callbacks?.onEnded?.();
       this.startPlayback(item);
@@ -300,17 +413,27 @@ export class PluginAudioBus {
     return true;
   }
 
-  private startPlayback(item: QueuedClip): void {
+  private startPlayback(item: QueuedClip, chainedFromComboKey?: string): void {
     const vol = this.computeVolumeForClip(item);
     if (!item.isPreview && (this.settings.muted || vol <= 0)) {
-      this.playNext();
+      this.playNext(chainedFromComboKey);
       return;
+    }
+
+    let comboRollback: { prevStep: number; prevEndedAt: number | null } | null = null;
+    if (item.combo) {
+      const begun = this.beginComboPlayback(item.combo, this.now(), chainedFromComboKey);
+      item.url = begun.url;
+      comboRollback = { prevStep: begun.prevStep, prevEndedAt: begun.prevEndedAt };
     }
 
     let player: AudioPlayerLike;
     try {
       player = this.createPlayer(item.url);
     } catch (err) {
+      if (item.combo && comboRollback) {
+        this.endComboPlayback(item.combo, { failed: true, ...comboRollback });
+      }
       item.callbacks?.onError?.(err instanceof Error ? err.message : String(err));
       this.playNext();
       return;
@@ -326,9 +449,12 @@ export class PluginAudioBus {
       this.activeClip = null;
       player.onended = null;
       player.onerror = null;
+      if (item.combo && comboRollback) {
+        this.endComboPlayback(item.combo, { failed: Boolean(errMsg), ...comboRollback });
+      }
       if (errMsg) item.callbacks?.onError?.(errMsg);
       else item.callbacks?.onEnded?.();
-      this.playNext();
+      this.playNext(errMsg ? undefined : item.combo?.key);
     };
 
     player.onended = () => finish();
@@ -346,10 +472,10 @@ export class PluginAudioBus {
     }
   }
 
-  private playNext(): void {
+  private playNext(chainedFromComboKey?: string): void {
     if (this.activePlayer) return;
     const next = this.queue.shift();
     if (!next) return;
-    this.startPlayback(next);
+    this.startPlayback(next, chainedFromComboKey);
   }
 }
