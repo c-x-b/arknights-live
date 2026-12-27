@@ -10,7 +10,7 @@
  */
 
 import type { BondState, BondTable } from './bonds';
-import { AttributionRulesData, ChessData, GarrisonRule, ResolvedUnitIdentity, chessName, chessTier, goldenChessId, isGolden } from './chess';
+import { AttributionRulesData, ChessData, GarrisonRule, ResolvedUnitIdentity, chessName, chessTier, goldenChessId, isGolden, unitBaseBonds } from './chess';
 
 export type AttributionSourceKind =
   | 'char'
@@ -1110,10 +1110,10 @@ export class CovenantAttributor {
   }
 
   // =========================================================================
-  // 辅助：查询干员实际所属盟约（含 变形同构体 + 另一装备 giveBondId）
+  // 辅助：查询干员实际所属盟约（含自选编队阵营盟约 + 变形同构体 + 另一装备 giveBondId）
   // =========================================================================
-  getUnitBonds(unit: Pick<AttrUnitSnap, 'chess' | 'equipChesses'>): readonly string[] {
-    const base = this.data.chessBonds.get(unit.chess) ?? [];
+  getUnitBonds(unit: Pick<AttrUnitSnap, 'chess' | 'equipChesses'> & { av?: string }): readonly string[] {
+    const base = unitBaseBonds(this.data, unit.chess, unit.av);
     const rules = this.rules;
     if (!rules || !unit.equipChesses.length) return base;
     const canGive = new Set(rules.canGiveBondItems);

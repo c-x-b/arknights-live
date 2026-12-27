@@ -19,6 +19,7 @@ import {
   isGolden,
   resolveChessIdentity,
   shortName,
+  unitBaseBonds,
 } from './chess';
 import {
   Offer,
@@ -3590,8 +3591,8 @@ export class LiveEngine {
    * - 没有成员但仍有累计层数的盟约也保留；重算布局不会丢掉层数。
    */
   private computeCovenants(
-    board: ReadonlyArray<{ c: number; n: string; star: string }>,
-    bench: ReadonlyArray<{ c: number; n: string }>,
+    board: ReadonlyArray<{ c: number; n: string; star: string; av?: string }>,
+    bench: ReadonlyArray<{ c: number; n: string; av?: string }>,
     snapshot: { at: number; rows: Map<number, BondState> } | null,
     own = false,
   ): CovenantView[] {
@@ -3604,12 +3605,12 @@ export class LiveEngine {
     };
     for (const u of board) {
       const k = baseChessKey(this.data, u.c) || u.n;
-      for (const id of this.data.chessBonds.get(u.c) ?? []) push(id, k, u.n);
+      for (const id of unitBaseBonds(this.data, u.c, u.av)) push(id, k, u.n);
       if (u.star && !golden.has(k)) golden.set(k, u.n);
     }
     for (const u of bench) {
       const k = baseChessKey(this.data, u.c) || u.n;
-      for (const id of this.data.chessBonds.get(u.c) ?? []) {
+      for (const id of unitBaseBonds(this.data, u.c, u.av)) {
         if (this.data.bonds.get(id)?.bench) push(id, k, u.n);
       }
     }
@@ -3722,12 +3723,12 @@ export class LiveEngine {
     };
     for (const u of this.state.board) {
       const k = baseChessKey(this.data, u.c) || u.n;
-      for (const id of this.data.chessBonds.get(u.c) ?? []) push(id, k);
+      for (const id of unitBaseBonds(this.data, u.c, u.av)) push(id, k);
       if (u.star) golden.add(k);
     }
     for (const u of this.state.bench) {
       const k = baseChessKey(this.data, u.c) || u.n;
-      for (const id of this.data.chessBonds.get(u.c) ?? []) {
+      for (const id of unitBaseBonds(this.data, u.c, u.av)) {
         if (this.data.bonds.get(id)?.bench) push(id, k);
       }
     }
