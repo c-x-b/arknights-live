@@ -630,7 +630,7 @@ export interface RoundMark {
   id: string;
   round: number;
   t: number;
-  kind: 'prematch' | 'round' | 'decision';
+  kind: 'prematch' | 'round' | 'decision' | 'battle';
   label: string;
   title: string;
 }
@@ -639,7 +639,8 @@ export interface RoundMark {
  * 预扫整条记录生成时间轴分段标记：
  * - 若开头含赛前 Ban 位帧（房间服 `s2c:802`），在 `R1` 之前生成 `赛前` 分段；
  * - 普通回合生成 `R1`、`R2`…；
- * - 含决策弹窗（悬赏/装备/机变 3/6 选 1）的回合拆成两段：`R3-悬赏决策`（code=2 决策起点）与 `R3`（code=3 正式休整、含完整波次与路线）。
+ * - 含决策弹窗（悬赏/装备/机变 3/6 选 1）的回合拆成两段：`R3-悬赏决策`（code=2 决策起点）与 `R3`（code=3 正式休整、含完整波次与路线）；
+ * - R14/R15 Boss 关在进入作战阶段时额外生成 `R14-开战` / `R15-开战` 节点，便于直接跳过漫长休整期。
  */
 export function computeRoundMarks(frames: Frame[], chess: ChessData, seat: number): RoundMark[] {
   const marks: RoundMark[] = [];
@@ -649,6 +650,7 @@ export function computeRoundMarks(frames: Frame[], chess: ChessData, seat: numbe
   const pendingDecision = new Set<number>();
   const hasRound = new Set<number>();
   const hasDecision = new Set<number>();
+  const hasBossBattle = new Set<number>();
   let hasPrematch = false;
 
   for (const f of frames) {
@@ -689,6 +691,25 @@ export function computeRoundMarks(frames: Frame[], chess: ChessData, seat: numbe
       continue;
     }
 
+    const isBossRound = round === 14 || round === 15;
+    if (isBossRound && probe.current.phase === 'battle' && !hasBossBattle.has(round)) {
+      const battleStep = steps.find(
+        (s) => s.kind === 'phase' && s.state?.round === round && s.state?.phase === 'battle',
+      );
+      pendingDecision.delete(round);
+      hasBossBattle.add(round);
+      hasRound.add(round);
+      marks.push({
+        id: `${round}:battle`,
+        round,
+        t: battleStep?.at ?? f.t,
+        kind: 'battle',
+        label: `R${round}-开战`,
+        title: `第 ${round} 回合 · Boss开战`,
+      });
+      continue;
+    }
+
     if (pendingDecision.has(round)) {
       const waveStep = steps.find((s) => s.kind === 'wave' && s.state.round === round);
       const isFormalPrep = Boolean(waveStep) || Boolean(syncBuf && syncBuf[2] === round && syncBuf[1] === 3);
@@ -716,7 +737,7 @@ export function computeRoundMarks(frames: Frame[], chess: ChessData, seat: numbe
         t: startStep.at,
         kind: 'round',
         label: `R${round}`,
-        title: `第 ${round} 回合`,
+        title: isBossRound ? `第 ${round} 回合 · 休整期` : `第 ${round} 回合`,
       });
     }
   }
@@ -3597,7 +3618,7 @@ export class LiveEngine {
     for (const [id, bond] of this.data.bonds) {
       const names = bond.mode === 'golden' ? [...golden.values()] : [...(counts.get(id)?.values() ?? [])];
       const wire = snapshot?.rows.get(bond.identifier);
-      const count = wire?.charCount ?? names.length;
+      const count = wire?.charCount ?? lineupBondCount(bond, names.length, counts.has('maniShip'));
       const t1 = bond.tiers[0] ?? 1;
       const active = wire?.active ?? (bond.mode === 'below' ? count > 0 && count <= t1 : count >= t1);
       let tier = 0;
@@ -3714,7 +3735,8 @@ export class LiveEngine {
     for (const [id, bond] of this.data.bonds) {
       const wire = this.bondSnapshot?.rows.get(bond.identifier);
       const names = bond.mode === 'golden' ? [...golden] : [...(counts.get(id) ?? [])];
-      const charCount = useLineup ? names.length : (wire?.charCount ?? names.length);
+      const estimated = lineupBondCount(bond, names.length, counts.has('maniShip'));
+      const charCount = useLineup ? estimated : (wire?.charCount ?? estimated);
       const t1 = bond.tiers[0] ?? 1;
       const active = useLineup
         ? (bond.mode === 'below' ? charCount > 0 && charCount <= t1 : charCount >= t1)
@@ -3836,6 +3858,11 @@ function isCoreBondDef(def: { tiers?: number[]; identifier?: number } | undefine
   if (!def) return false;
   if (Array.isArray(def.tiers) && def.tiers.length >= 2 && def.tiers[0] === 3 && def.tiers[1] === 6) return true;
   return typeof def.identifier === 'number' && def.identifier >= 1 && def.identifier <= 10;
+}
+
+// 调和只给已有成员的核心盟约补一个激活人数。服务器下发的人数已含加成。
+function lineupBondCount(def: { tiers: number[]; identifier: number }, members: number, harmony: boolean): number {
+  return members > 0 && harmony && isCoreBondDef(def) ? members + 1 : members;
 }
 
 /** 电话机与寻呼模块共用的核心检索目标白名单（6 阶全含、5 阶排除低优先、2–4 阶按核心点名） */

@@ -392,11 +392,16 @@ export function ReplayView(props: Props) {
     }
     let matched: RoundMark | null = null;
     for (const m of marks) {
-      if (m.t <= curAbs + 400) matched = m;
-      else break;
+      const tol = m.kind === 'battle' ? 0 : 400;
+      if (m.t <= curAbs + tol) {
+        if (m.kind === 'battle' && state?.round === m.round && state?.phase === 'prep') break;
+        matched = m;
+      } else {
+        break;
+      }
     }
     return matched?.id ?? marks[0]?.id ?? null;
-  }, [marks, curAbs, state?.phase]);
+  }, [marks, curAbs, state?.phase, state?.round]);
 
   const stageLabelAtRel = (relMs: number): string => {
     if (!marks.length || !t0) return '';
@@ -1381,15 +1386,35 @@ export function ReplayView(props: Props) {
             title="点击或拖拽跳转到对应时间点"
           >
             <div class="st-segs">
-              {segments.map((seg) => (
-                <div
-                  key={seg.mark.id}
-                  class={`st-seg ${seg.mark.kind === 'prematch' ? 'prematch' : seg.mark.kind === 'decision' ? 'decision' : ''} ${activeMarkId === seg.mark.id ? 'cur' : ''}`}
-                  style={{ left: `${seg.left}%`, width: `${seg.width}%` }}
-                >
-                  {seg.width >= 3.2 && <span class="st-seg-lbl">{seg.mark.label}</span>}
-                </div>
-              ))}
+              {segments.map((seg) => {
+                const segKindCls =
+                  seg.mark.kind === 'prematch'
+                    ? 'prematch'
+                    : seg.mark.kind === 'decision'
+                      ? 'decision'
+                      : seg.mark.kind === 'battle'
+                        ? 'battle'
+                        : '';
+                const segLabel =
+                  seg.mark.kind === 'battle'
+                    ? seg.width >= 5.5
+                      ? seg.mark.label
+                      : seg.width >= 2.8
+                        ? '开战'
+                        : null
+                    : seg.width >= 3.2
+                      ? seg.mark.label
+                      : null;
+                return (
+                  <div
+                    key={seg.mark.id}
+                    class={`st-seg ${segKindCls} ${activeMarkId === seg.mark.id ? 'cur' : ''}`}
+                    style={{ left: `${seg.left}%`, width: `${seg.width}%` }}
+                  >
+                    {segLabel && <span class="st-seg-lbl">{segLabel}</span>}
+                  </div>
+                );
+              })}
             </div>
             <div class="st-scrubber-fill" style={{ width: `${pct}%` }} />
             <div class="st-ticks">
@@ -1400,13 +1425,13 @@ export function ReplayView(props: Props) {
           </div>
         </div>
 
-        {/* 回合快跳按钮（绝对时间戳 seekAt，精准区分赛前/决策子段与正式休整） */}
+        {/* 回合快跳按钮（绝对时间戳 seekAt，精准区分赛前/决策/Boss开战子段与正式休整） */}
         {marks.length > 0 && (
           <div class="st-rounds">
             {marks.map((m) => (
               <button
                 key={m.id}
-                class={`st-r-chip ${m.kind === 'prematch' ? 'prematch' : m.kind === 'decision' ? 'decision' : m.round >= 14 ? 'boss' : ''} ${activeMarkId === m.id ? 'active' : ''}`}
+                class={`st-r-chip ${m.kind === 'prematch' ? 'prematch' : m.kind === 'decision' ? 'decision' : m.kind === 'battle' ? 'boss battle' : m.round >= 14 ? 'boss' : ''} ${activeMarkId === m.id ? 'active' : ''}`}
                 disabled={replayDisabled}
                 onClick={() => {
                   resetWavePreviewToCurrent();

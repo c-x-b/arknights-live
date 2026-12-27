@@ -738,20 +738,30 @@ export function OverlayApp() {
 
   const showAura = showSkillfulAura(phase, status, layout, showR14RecapInPrep);
   const aura = showAura ? checkSkillfulAura(state) : null;
-  useEffect(() => setHoveredAura(false), [showAura, phase, state?.round, state?.viewingSeat, !!aura]);
+  const auraActive = Boolean(aura?.active);
+  useEffect(() => setHoveredAura(false), [showAura, phase, state?.round, state?.viewingSeat, auraActive]);
   // 推演首遍回传时按钮和灵巧行可能在静止光标下移动；重新命中，及时恢复穿透。
   useEffect(() => {
     const point = tacticalHover.current;
     if (!point) return;
     const hit = document.elementFromPoint(point.x, point.y);
-    setHoveredAura(Boolean(aura && hit?.closest('[data-skillful-hover]')));
+    setHoveredAura(Boolean(auraActive && hit?.closest('[data-skillful-hover]')));
     syncDirectHoverRef.current(Boolean(hit?.closest('[data-direct-click="1"], [data-interactive-surface="1"]')));
-  }, [sim, showAura, showR14RecapInPrep, phase, !!aura]);
+  }, [sim, showAura, showR14RecapInPrep, phase, auraActive]);
   const auraHint = aura && (
-    <div class={`ov-card ov-aura ${aura.missed.length ? 'accent-rose' : 'accent-emerald'}`} data-skillful-hover="1">
-      <span class="ov-muted">灵巧 {aura.stacks ?? '?'} 层 · {aura.stacks == null ? '仅确定项' : aura.wide ? '周围 8 格' : '周围 4 格'} · 悬停看范围</span>
-      <div>{aura.missed.length ? `漏吃灵巧 · ${aura.missed.map(u => u.name).join('、')}` : aura.stacks == null ? '暂无确定漏吃' : '灵巧已全覆盖'}</div>
-    </div>
+    aura.active ? (
+      <div class={`ov-card ov-aura ${aura.missed.length ? 'accent-rose' : 'accent-emerald'}`} data-skillful-hover="1">
+        <span class="ov-muted">灵巧 {aura.stacks ?? '?'} 层 · {aura.stacks == null ? '仅确定项' : aura.wide ? '周围 8 格' : '周围 4 格'} · 悬停看范围</span>
+        <div>{aura.missed.length ? `漏吃灵巧 · ${aura.missed.map(u => u.name).join('、')}` : aura.stacks == null ? '暂无确定漏吃' : '灵巧已全覆盖'}</div>
+      </div>
+    ) : (
+      <div class="ov-card ov-aura accent-rose">
+        <span class="ov-muted">
+          灵巧 {aura.stacks} 层 · 未激活{aura.memberCount < aura.minTier ? `（${aura.memberCount}/${aura.minTier}）` : ''}
+        </span>
+        <div>高灵巧未开预警</div>
+      </div>
+    )
   );
 
   const wrapClass = (id: WidgetId, visibleOverride?: boolean, extraClass?: string) => {
@@ -853,7 +863,7 @@ export function OverlayApp() {
           quad={activeBoardQuad}
           shifted={boardShifted}
           routes={solvedRoutes}
-          aura={hoveredAura ? aura : null}
+          aura={hoveredAura && auraActive ? aura : null}
           formation={null}
           calibrating={status.calibrating}
           onQuadChange={handleQuadChange}
@@ -873,19 +883,16 @@ export function OverlayApp() {
               'sim',
               layout.sim.anchor,
               layout.sim.scale,
-              <>
-                <SimPredictWidget
-                  state={state}
-                  sim={sim}
-                  assetsBase={assetsBase}
-                  unlocked={status.unlocked}
-                  onRerun={() => {
-                    void api?.simRun({ force: true });
-                  }}
-                  onOpenDetail={() => setActiveModal('sim')}
-                />
-                {phase === 'prep' && auraHint}
-              </>,
+              <SimPredictWidget
+                state={state}
+                sim={sim}
+                assetsBase={assetsBase}
+                unlocked={status.unlocked}
+                onRerun={() => {
+                  void api?.simRun({ force: true });
+                }}
+                onOpenDetail={() => setActiveModal('sim')}
+              />,
             )}
           </div>
 
@@ -948,6 +955,8 @@ export function OverlayApp() {
                 <BossPredictWidget
                   state={state}
                   sim={sim}
+                  assetsBase={assetsBase}
+                  unlocked={status.unlocked}
                   hasR14Recap={phase === 'boss_prep' && state.round === 15 && hasR14Damage && !prefs.disabledWidgets?.boss_damage}
                   onOpenR14Recap={() => {
                     setR14RecapMode('manual');

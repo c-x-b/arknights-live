@@ -97,6 +97,7 @@ class Session extends EventEmitter {
   hasElevatedHotkeys() { return this.elevated; }
   hasElevatedCollapse() { return this.nativeCollapse; }
   hasElevatedExpand() { return this.nativeExpand; }
+  hasElevatedHotkeyVk() { return this.nativeHotkeyVk; }
   setForegroundCapture(active, key, expandKey) {
     this.binding = active ? key : '';
     this.expandBinding = active ? expandKey : '';
@@ -200,22 +201,36 @@ try {
   assert.ok(shortcuts.has('Ctrl+F2') && !shortcuts.has('F9'), '旧版桥回退到 Electron');
   session.nativeCollapse = true;
   session.nativeExpand = true;
+  session.nativeHotkeyVk = true;
   session.emit('status', session.current);
   assert.equal(session.binding, 'Ctrl+F2');
   assert.equal(session.expandBinding, '`');
   assert.ok(!shortcuts.has('Ctrl+F2'), '提权桥独占');
-  invoke('overlay:prefs:set', { expandShortcut: 'Alt+E' });
-  assert.equal(session.expandBinding, 'Alt+E');
-  assert.ok(!shortcuts.has('Alt+E'), '提权桥独占自定义展开键');
+  invoke('overlay:prefs:set', { collapseShortcut: 'Alt+Q', expandShortcut: 'Num0' });
+  assert.equal(session.binding, 'Alt+Q');
+  assert.equal(session.expandBinding, 'Num0');
+  assert.ok(!shortcuts.has('Alt+Q') && !shortcuts.has('num0'), 'v3 提权桥独占非 F 键双自定义热键');
+  // ak-cap 0.4.4（nativeExpand=true, nativeHotkeyVk=false）：Ctrl+F2 走原生，Num0 回退 Electron
+  invoke('overlay:prefs:set', { collapseShortcut: 'Ctrl+F2', expandShortcut: 'Num0' });
+  session.nativeHotkeyVk = false;
+  session.emit('status', session.current);
+  assert.ok(!shortcuts.has('Ctrl+F2') && shortcuts.has('num0'), 'ak-cap 0.4.4 应将 v3 专属 Num0 交给 Electron 同时保留 F 键原生托管');
+  invoke('overlay:prefs:set', { collapseShortcut: 'Alt+Q', expandShortcut: 'Num0' });
   session.nativeExpand = false;
   session.emit('status', session.current);
-  assert.ok(shortcuts.has('Alt+E'), '旧版桥对非反引号展开键回退 Electron');
+  assert.ok(shortcuts.has('Alt+Q') && shortcuts.has('num0'), '旧版桥对非 F 键收起与非反引号展开键回退 Electron（含 num0 映射）');
+  // 录键挂起全局热键：挂起期间释放 Electron 热键与提权前景标志，恢复后还原
+  invoke('overlay:hotkeys:suspend', true);
+  assert.equal(shortcuts.size, 0, '录键挂起期间必须释放全部全局热键');
+  assert.equal(session.binding, '');
+  invoke('overlay:hotkeys:suspend', false);
+  assert.ok(shortcuts.has('Alt+Q') && shortcuts.has('num0'), '取消录键挂起后应立即恢复热键');
   invoke('overlay:prefs:set', { expandShortcut: '' });
   const beforeSuppressed = output.length;
   session.emit('hotkey', { key: '`', fg: '42' });
   assert.equal(output.slice(beforeSuppressed).some(e => e.name === 'overlay:wave-plan:toggle'), false,
     '旧版桥且禁用展开键时必须拦截默认反引号事件');
-  invoke('overlay:prefs:set', { expandShortcut: 'Alt+E' });
+  invoke('overlay:prefs:set', { collapseShortcut: 'Ctrl+F2', expandShortcut: 'Alt+E' });
   overlay.setFgActive(false);
   assert.equal(session.binding, '');
   assert.equal(session.expandBinding, '');

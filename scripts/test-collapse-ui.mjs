@@ -128,6 +128,33 @@ events.Cursor({ inside: true, x: 0.7, y: 0.6 });
 const projected = nodes(app()).find(n => n.type === BoardProjectionLayer).props.aura;
 assert.deepEqual(projected.missed.map(u => u.name), ['远端']);
 assert.deepEqual(hover, [], '灵巧悬停不应抢占直点');
+
+// 常规回合（R1–R13）不显示灵巧覆盖与投影
+events.Frame({ state: prep(13), listening: true });
+const r13Tree = app();
+assert.equal(nodes(r13Tree).some(n => String(n.props.class || '').includes('ov-aura')), false, '常规回合不应显示灵巧提示');
+assert.equal(nodes(r13Tree).find(n => n.type === BoardProjectionLayer).props.aura, null, '常规回合不应投影灵巧范围');
+
+// Boss 回合灵巧 > 100 且未激活时显示高灵巧未开预警，且不启用范围投影
+events.Frame({
+  state: {
+    round: 14, phase: 'prep', mySeat: 1,
+    board: [{ x: 2, y: 2, skillfulKey: 'a' }, { x: 5, y: 8, n: '远端' }],
+    covenants: [{ id: 'skillfulShip', source: 'server', active: false, stackCount: 120, tiers: [2] }],
+  },
+  listening: true,
+});
+const warnTree = app();
+const warnCard = nodes(warnTree).find(n => String(n.props.class || '').includes('ov-aura'));
+assert.ok(warnCard, 'Boss 关高灵巧未开应展示预警卡');
+assert.equal(warnCard.props['data-skillful-hover'], undefined, '未激活预警不应触发范围悬停');
+assert.match(JSON.stringify(warnCard.props.children), /高灵巧未开预警/);
+assert.match(JSON.stringify(warnCard.props.children), /120/);
+assert.equal(nodes(warnTree).find(n => n.type === BoardProjectionLayer).props.aura, null, '未激活预警不应投影灵巧范围');
+
+// 恢复 Boss 关激活态继续测试收起流程
+events.Frame({ state: prep(14), listening: true });
+app();
 hitTarget = 'data-direct-click';
 events.Modal({ tab: 'sim' });
 events.Cursor({ inside: true, x: 0.75, y: 0.01 });
@@ -165,71 +192,113 @@ assert.deepEqual(changes.pop(), { collapsed: true });
 assert.equal(normalize({}).collapsed, false);
 assert.equal(normalize({ collapseShortcut: 'F8' }).collapseShortcut, 'F7');
 assert.equal(normalize({ collapseShortcut: '' }).collapseShortcut, '');
-const controls = value => render(CollapseShortcut, { value, change: v => changes.push(v) });
-const [mods, keys] = nodes(controls('Ctrl+F7')).filter(n => n.type === 'select');
-assert.equal(mods.props.value, 'Ctrl');
-assert.equal(keys.props.value, 'F7');
-assert.deepEqual(nodes(keys).filter(n => n.type === 'option' && !n.props.disabled).map(n => n.props.value),
-  ['', 'F1', 'F2', 'F3', 'F5', 'F6', 'F7', 'F11']);
-const select = (n, value) => n.props.onChange({ currentTarget: { value } });
-select(mods, 'Ctrl+Alt+Shift');
-select(keys, 'F4');
-select(keys, '');
-const disabled = controls('');
-assert.equal(nodes(disabled).find(n => n.type === 'select').props.disabled, true);
-buttons(disabled)[0].props.onClick();
-assert.deepEqual(changes, ['Ctrl+Alt+Shift+F7', '', 'F7']);
 
-// REQ-039: ExpandShortcut 控件、预加载禁用、冲突提示清理、长组合紧凑文案同步
+// REQ-039: 点击录键框（CollapseShortcut / ExpandShortcut）：录键、保守拦截、禁用、恢复默认、冲突自动清理与预加载禁用
+const renderRec = (Comp, props, state = []) => {
+  const outer = Comp(props);
+  const tree = typeof outer?.type === 'function' ? render(outer.type, outer.props, state) : render(Comp, props, state);
+  const cs = effects.map(fn => fn());
+  return { tree, cs };
+};
+const recBtn = tree => buttons(tree).find(b => b.props['data-shortcut-role']);
+const clearBtn = tree => buttons(tree).find(b => b.props['data-shortcut-clear']);
+const resetBtn = tree => buttons(tree).find(b => b.props['data-shortcut-reset']);
+
+assert.equal(recBtn(renderRec(CollapseShortcut, { value: undefined, change() {} }, []).tree).props.disabled, true,
+  'CollapseShortcut 未加载完成时录键框必须禁用');
+assert.equal(recBtn(renderRec(ExpandShortcut, { value: undefined, conflictWith: 'F7', change() {} }, []).tree).props.disabled, true,
+  'ExpandShortcut 未加载完成时录键框必须禁用');
+
+const cState = [];
+let { tree: cTree } = renderRec(CollapseShortcut, { value: 'Ctrl+F7', conflictWith: '`', change: v => changes.push(v) }, cState);
+assert.equal(recBtn(cTree).props['data-recording'], undefined);
+recBtn(cTree).props.onClick();
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'Ctrl+F7', conflictWith: '`', change: v => changes.push(v) }, cState));
+assert.equal(recBtn(cTree).props['data-recording'], '1');
+// 按单字母被保守模式拦截 -> 保留录键态并显示 alert
+recBtn(cTree).props.onKeyDown({ code: 'KeyA', key: 'a', preventDefault() {}, stopPropagation() {} });
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'Ctrl+F7', conflictWith: '`', change: v => changes.push(v) }, cState));
+assert.ok(nodes(cTree).some(n => n.props?.role === 'alert'), '保守模式拦截单字母应提示 alert');
+assert.equal(recBtn(cTree).props['data-recording'], '1');
+// 按 Numpad0 录键成功并提交
+recBtn(cTree).props.onKeyDown({ code: 'Numpad0', key: '0', preventDefault() {}, stopPropagation() {} });
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'Num0', conflictWith: '`', change: v => changes.push(v) }, cState));
+assert.equal(recBtn(cTree).props['data-recording'], undefined);
+clearBtn(cTree).props.onClick();
+({ tree: cTree } = renderRec(CollapseShortcut, { value: '', conflictWith: '`', change: v => changes.push(v) }, cState));
+assert.equal(clearBtn(cTree).props.disabled, true);
+resetBtn(cTree).props.onClick();
+assert.deepEqual(changes, ['Num0', '', 'F7']);
+
+// ExpandShortcut 录键、Esc 取消、禁用与恢复默认
 const expandChanges = [];
-const expandControls = (value, conflictWith = 'F7', state = []) =>
-  render(ExpandShortcut, { value, conflictWith, change: v => expandChanges.push(v) }, state);
-assert.equal(nodes(render(CollapseShortcut, { value: undefined, change() {} }, [])).find(n => n.type === 'select').props.disabled, true,
-  'CollapseShortcut 未加载完成时修饰键也必须禁用');
-assert.equal(nodes(expandControls(undefined, 'F7', [])).find(n => n.type === 'select').props.disabled, true,
-  'ExpandShortcut 未加载完成时修饰键也必须禁用');
-
-const [expMods, expKeys] = nodes(expandControls('`', 'F7')).filter(n => n.type === 'select');
-assert.equal(expMods.props.value, '');
-assert.equal(expKeys.props.value, '`');
-const expOptions = nodes(expKeys).filter(n => n.type === 'option');
-assert.equal(expOptions.find(o => o.props.value === 'F7').props.disabled, true, '与收起键 F7 冲突的选项应禁用');
-assert.equal(expOptions.find(o => o.props.value === 'E').props.disabled, true, '无修饰键时字母键应禁用');
-assert.equal(expOptions.find(o => o.props.value === '[').props.disabled, false, '符号键无需修饰键');
-const altExpand = expandControls('Alt+E', 'F7');
-const [altMods, altKeys] = nodes(altExpand).filter(n => n.type === 'select');
-assert.equal(altMods.props.value, 'Alt');
-assert.equal(altKeys.props.value, 'E');
-assert.equal(nodes(altKeys).filter(n => n.type === 'option').find(o => o.props.value === 'Q').props.disabled, false);
-assert.match(nodes(altKeys).filter(n => n.type === 'option').find(o => o.props.value === 'F4').props.children.join(''), /冲突/);
-select(altKeys, 'Q');
-buttons(altExpand)[0].props.onClick();
-select(altKeys, '');
+const eState = [];
+let { tree: eTree } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change: v => expandChanges.push(v) }, eState);
+recBtn(eTree).props.onClick();
+({ tree: eTree } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change: v => expandChanges.push(v) }, eState));
+recBtn(eTree).props.onKeyDown({ code: 'Escape', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+({ tree: eTree } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change: v => expandChanges.push(v) }, eState));
+assert.equal(recBtn(eTree).props['data-recording'], undefined, 'Esc 应取消录键');
+recBtn(eTree).props.onClick();
+({ tree: eTree } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change: v => expandChanges.push(v) }, eState));
+recBtn(eTree).props.onKeyDown({ code: 'KeyQ', key: 'q', altKey: true, preventDefault() {}, stopPropagation() {} });
+({ tree: eTree } = renderRec(ExpandShortcut, { value: 'Alt+Q', conflictWith: 'F7', change: v => expandChanges.push(v) }, eState));
+resetBtn(eTree).props.onClick();
+clearBtn(eTree).props.onClick();
 assert.deepEqual(expandChanges, ['Alt+Q', '`', '']);
 
-// 冲突提示清理：点击冲突默认键触发 alert 后，另一方解除冲突必须自动清掉旧 alert
+// 冲突提示清理：点击冲突默认键或录到冲突键触发 alert 后，对方解除冲突必须自动清掉旧 alert
 const collapseAlertState = [];
-let cTree = render(CollapseShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, collapseAlertState);
-effects.map(fn => fn());
-buttons(cTree)[0].props.onClick();
-cTree = render(CollapseShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, collapseAlertState);
-effects.map(fn => fn());
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, collapseAlertState));
+resetBtn(cTree).props.onClick();
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, collapseAlertState));
 assert.ok(nodes(cTree).some(n => n.props?.role === 'alert'), '冲突时应显示 alert');
-cTree = render(CollapseShortcut, { value: 'F6', conflictWith: '`', change() {} }, collapseAlertState);
-effects.map(fn => fn());
-cTree = render(CollapseShortcut, { value: 'F6', conflictWith: '`', change() {} }, collapseAlertState);
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'F6', conflictWith: '`', change() {} }, collapseAlertState));
+({ tree: cTree } = renderRec(CollapseShortcut, { value: 'F6', conflictWith: '`', change() {} }, collapseAlertState));
 assert.equal(nodes(cTree).some(n => n.props?.role === 'alert'), false, '对方解除冲突后旧 alert 必须自动清除');
 
+// Blur 退出录键 + 挂起/恢复全局热键通知 + 双录键框 B -> A 直切引用计数防竞态
+const suspendLog = [];
+win.api = { overlayHotkeysSuspend: on => suspendLog.push(on) };
+const blurState = [];
+let { tree: bTree } = renderRec(CollapseShortcut, { value: 'F7', conflictWith: '`', change() {} }, blurState);
+recBtn(bTree).props.onClick();
+({ tree: bTree } = renderRec(CollapseShortcut, { value: 'F7', conflictWith: '`', change() {} }, blurState));
+assert.equal(recBtn(bTree).props['data-recording'], '1');
+assert.deepEqual(suspendLog, [true], '进入录键态应挂起全局热键');
+recBtn(bTree).props.onBlur();
+({ tree: bTree } = renderRec(CollapseShortcut, { value: 'F7', conflictWith: '`', change() {} }, blurState));
+assert.equal(recBtn(bTree).props['data-recording'], undefined, '按钮失焦必须立刻退出录键态');
+assert.equal(suspendLog.at(-1), false, '退出录键态必须恢复全局热键');
+
+// 模拟直接从 ExpandShortcut(B) 点击切到 CollapseShortcut(A)，且 A 的 mount effect 先于 B 的 cleanup 执行
+suspendLog.length = 0;
+const recAState = [];
+const recBState = [];
+let { tree: recA } = renderRec(CollapseShortcut, { value: 'F7', conflictWith: '`', change() {} }, recAState);
+let { tree: recB } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change() {} }, recBState);
+recBtn(recB).props.onClick();
+({ tree: recB } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change() {} }, recBState));
+assert.deepEqual(suspendLog, [true]);
+// A 启动录键（acquire: 1 -> 2），紧接着 B 失焦清理（release: 2 -> 1，不得发 false）
+recBtn(recA).props.onClick();
+({ tree: recA } = renderRec(CollapseShortcut, { value: 'F7', conflictWith: '`', change() {} }, recAState));
+recBtn(recB).props.onBlur();
+({ tree: recB } = renderRec(ExpandShortcut, { value: '`', conflictWith: 'F7', change() {} }, recBState));
+assert.equal(suspendLog.includes(false), false, 'B 清理不得覆盖正在录键的 A 的挂起状态');
+// A 结束后才恢复热键（release: 1 -> 0 -> 发 false）
+recBtn(recA).props.onBlur();
+({ tree: recA } = renderRec(CollapseShortcut, { value: 'F7', conflictWith: '`', change() {} }, recAState));
+assert.equal(suspendLog.at(-1), false, '全部录键框退出后必须恢复全局热键');
+delete win.api;
+
 const expandAlertState = [];
-let eTree = render(ExpandShortcut, { value: 'F6', conflictWith: '`', change() {} }, expandAlertState);
-effects.map(fn => fn());
-select(nodes(eTree).filter(n => n.type === 'select')[1], 'F8');
-eTree = render(ExpandShortcut, { value: 'F6', conflictWith: '`', change() {} }, expandAlertState);
-effects.map(fn => fn());
-assert.ok(nodes(eTree).some(n => n.props?.role === 'alert'), 'ExpandShortcut 冲突时应显示 alert');
-eTree = render(ExpandShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, expandAlertState);
-effects.map(fn => fn());
-eTree = render(ExpandShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, expandAlertState);
+({ tree: eTree } = renderRec(ExpandShortcut, { value: 'F6', conflictWith: '`', change() {} }, expandAlertState));
+resetBtn(eTree).props.onClick();
+({ tree: eTree } = renderRec(ExpandShortcut, { value: 'F6', conflictWith: '`', change() {} }, expandAlertState));
+assert.ok(nodes(eTree).some(n => n.props?.role === 'alert'), 'ExpandShortcut 默认键冲突时应显示 alert');
+({ tree: eTree } = renderRec(ExpandShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, expandAlertState));
+({ tree: eTree } = renderRec(ExpandShortcut, { value: 'F6', conflictWith: 'F7', change() {} }, expandAlertState));
 assert.equal(nodes(eTree).some(n => n.props?.role === 'alert'), false, 'ExpandShortcut 更新 conflictWith 后旧 alert 必须自动清除');
 
 // 核验 RailApp / BanPoolWidget / EnemyWidget 动态快捷键文案与长组合紧凑显示

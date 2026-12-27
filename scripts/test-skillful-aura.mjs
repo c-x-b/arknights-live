@@ -21,10 +21,26 @@ const misses = (result) => result.missed.map((m) => m.name);
 
 assert.equal(checkSkillfulAura(null), null);
 assert.equal(check({ viewingSeat: 2 }), null);
+assert.equal(check({ viewingSeat: 2, covenants: [{ ...bond, active: false, stackCount: 150 }] }), null);
 assert.equal(check({ layoutPending: true }), null);
+assert.equal(check({ layoutPending: true, covenants: [{ ...bond, active: false, stackCount: 150 }] }), null);
 assert.equal(check({ covenants: [{ ...bond, active: false, stackCount: 100 }] }), null);
+assert.deepEqual(check({ covenants: [{ ...bond, active: false, stackCount: 101 }] }), {
+  active: false, stacks: 101, wide: false, memberCount: 2, minTier: 2, covered: [], missed: [],
+});
+assert.deepEqual(check({ board: [board[0], unit(3, 3, '甲★', 'a')], covenants: [{ ...bond, active: true, stackCount: 120 }] }), {
+  active: false, stacks: 120, wide: false, memberCount: 1, minTier: 2, covered: [], missed: [],
+});
+assert.deepEqual(check({ board: [unit(5, 10, '远端')], covenants: [{ ...bond, active: false, stackCount: 105 }] }), {
+  active: false, stacks: 105, wide: false, memberCount: 0, minTier: 2, covered: [], missed: [],
+});
 assert.equal(check({ board: [board[0], unit(3, 3, '甲★', 'a')] }), null);
+assert.equal(check({ board: [board[0], unit(3, 3, '甲★', 'a')], covenants: [{ ...bond, active: true, stackCount: 100 }] }), null);
 assert.equal(check({ board: [board[0], unit(6, 5, '墙', 'b')] }), null);
+assert.equal(check({ modeId: 'mode_multi_funny', covenants: [{ ...bond, active: false, stackCount: 150 }] }), null);
+assert.equal(check().active, true);
+assert.equal(check().memberCount, 2);
+assert.equal(check().minTier, 2);
 assert.deepEqual(misses(check()), ['对角', '甲', '远端']);
 assert.equal(check().covered.length, 6);
 assert.equal(at(40).wide, true);
@@ -70,8 +86,9 @@ console.log('灵巧覆盖、边界、成员识别与两版装备规则通过');
 
 const layout = { sim: { visible: true }, boss_predict: { visible: true } };
 for (const phase of ['idle', 'prematch', 'decision', 'prep', 'combat', 'boss_prep', 'boss_combat']) {
-  assert.equal(showSkillfulAura(phase, {}, layout, false), ['prep', 'boss_prep'].includes(phase));
+  assert.equal(showSkillfulAura(phase, {}, layout, false), phase === 'boss_prep');
   assert.equal(showSkillfulAura(phase, { widgetsHidden: true }, layout, false), false);
   assert.equal(showSkillfulAura(phase, { calibrating: true }, layout, false), false);
 }
+assert.equal(showSkillfulAura('boss_prep', {}, { sim: { visible: true }, boss_predict: { visible: false } }, false), false);
 assert.equal(showSkillfulAura('boss_prep', {}, layout, true), false);
