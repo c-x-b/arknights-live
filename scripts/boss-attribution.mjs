@@ -187,7 +187,7 @@ export function explainBossHit({ battle, ctx, estimate, ss, ts, final, lossInput
     buffs: collect(source, false, sourceKeys), debuffs: collect(target, true, targetKeys),
     dynamic: effects,
   };
-  const unknown = () => ({ base: null, sources: [], approximate: true, snapshot });
+  const unknown = () => ({ base: null, sources: [], sourceDetails: [], approximate: true, snapshot });
   if (!ts && (!loss || phys || arts)) return unknown();
   // 未核实的伤害可能含缓存面板、生命比例或固定值；有外部攻拐时不冒充本体伤害。
   if (basis === 'unknown' && source.buffs?.some(b => candidate(b, source, false, SOURCE.slice(0, 5)))) return unknown();
@@ -201,7 +201,7 @@ export function explainBossHit({ battle, ctx, estimate, ss, ts, final, lossInput
   if (waveHit && !wave) return unknown();
   if (wave) snapshot.wave = wave;
   const approximate = waveHit || !close(outputMul, 1);
-  if (!removable.size) return { base: estimate, sources: [], approximate, snapshot };
+  if (!removable.size) return { base: estimate, sources: [], sourceDetails: [], approximate, snapshot };
 
   function replay(keep) {
     const remove = b => removable.has(b) && !keep.has(removable.get(b));
@@ -246,5 +246,24 @@ export function explainBossHit({ battle, ctx, estimate, ss, ts, final, lossInput
     previous = next;
   }
   if (!close(previous, estimate)) return unknown();
-  return { base, sources, approximate, snapshot };
+  // 按「单独撤去该来源」计算边际倍率与撤拐后伤害，便于直观判断拆哪个拐可压回 30 万内。
+  const sourceDetails = [];
+  for (const label of sources) {
+    const withoutSet = new Set(labels);
+    withoutSet.delete(label);
+    const without = replay(withoutSet);
+    if (Number.isFinite(without) && without === 0 && estimate > 0) {
+      sourceDetails.push({ label, mul: 99, without: 0 });
+    } else if (Number.isFinite(without) && without > 0 && estimate > without && !close(without, estimate)) {
+      sourceDetails.push({
+        label,
+        mul: Number((estimate / without).toFixed(3)),
+        without: Math.round(without),
+      });
+    } else {
+      sourceDetails.push({ label, mul: 1, without: Math.round(estimate) });
+    }
+  }
+  sourceDetails.sort((a, b) => b.mul - a.mul);
+  return { base, sources, sourceDetails, approximate, snapshot };
 }

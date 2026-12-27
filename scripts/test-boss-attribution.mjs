@@ -42,6 +42,9 @@ const near = (x, y) => assert.ok(Number.isFinite(x) && Math.abs(x - y) < 1e-6, x
   assert.deepEqual(new Set(row.sources), new Set([
     '谢拉格挂冰（耶拉）', '魔王 S2 鼓舞', '谢拉格', '铃兰 S3 脆弱', '塞雷娅 S3 法伤', '耶拉 冻结减抗',
   ]));
+  assert.ok(Array.isArray(row.sourceDetails) && row.sourceDetails.length === row.sources.length);
+  const lisaDetail = row.sourceDetails.find(d => d.label === '铃兰 S3 脆弱');
+  assert.ok(lisaDetail && Math.abs(lisaDetail.mul - 1.4) < 1e-6 && lisaDetail.without < row.snapshot.estimate);
   assert.equal(row.snapshot.attack.atk, 300000);
   assert.equal(row.snapshot.defense.res, 5);
   assert.equal(row.snapshot.dynamic[0].mul, 1.5);

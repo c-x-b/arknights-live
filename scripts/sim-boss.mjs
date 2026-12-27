@@ -455,9 +455,10 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
   const maxTime = gd.bossOvertimeDrainReal > 0
     ? (overtimeAt + Math.ceil(plan.teamLp / gd.bossOvertimeDrainReal) + 1) * GAME_SPEED : 300;
   const noteUnit = (uid, name) => {
-    if (!units.has(uid)) units.set(uid, { uid, name, damage: 0, deaths: 0 });
+    if (!units.has(uid)) units.set(uid, { uid, name, damage: 0, deaths: 0, deadSeeds: 0 });
     return units.get(uid);
   };
+  let firstDurationSec = 0;
   for (let seeds = 1; seeds <= 2; seeds++) {
     await yieldToHost();
     if (cancelled()) return null;
@@ -465,6 +466,19 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
     const seedBase = 2003 + (seeds - 1) * 131;
     const pool = new mods.SharedBossPool(poolHp);
     let lpLoss = 0;
+    const deadInSeed = new Set();
+    const pendingDeaths = new Set();
+    const settlePendingDeaths = () => {
+      if (!pendingDeaths.size) return;
+      for (const unit of pendingDeaths) {
+        // step 结束后复核：排除阿戈尔 5 免费复活、不屈免死、切换备战席/消解空间离场替换。
+        if (!unit.alive && !unit.removed && !unit.mem?.indomPending) {
+          noteUnit(unit.uid, unit.name || unit.defId).deaths++;
+          deadInSeed.add(unit.uid);
+        }
+      }
+      pendingDeaths.clear();
+    };
     const battles = plan.fields.map(field => {
       const { battle, builtPlayers } = createBossField(ctx, mods, builder, {
         ...plan, ...field, seedBase, pool, battleId: `boss:R${plan.round}:b${field.gi + 1}:${seedBase}`,
@@ -473,10 +487,21 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
       if (ownPlayer) {
         for (const { uid, name } of ownPlayer.unitMetaByUid.values()) noteUnit(uid, name);
         if (!ownPlayer.unitMetaByUid.size) throw new Error('没有可推演的场上干员');
-        battle.on('death', ({ unit, reason }) => {
-          // 切换备战席、主动撤退等也触发 death，只有被击倒计入死亡。
-          if (reason === 'killed' && unit?.kind === 'op' && unit.ownerId === pid) {
-            noteUnit(unit.uid, unit.name || unit.defId).deaths++;
+        battle.on('death', (ev) => {
+          const { unit, reason, killer } = ev;
+          // 友方献祭/开局吞噬、切换备战席、主动撤退与不屈免死不计入阵亡风险；
+          // 同步校验 !unit.alive && !unit.removed 并以 Set 去重，推迟到当前 step 末复核以覆盖同帧延迟复活/替换。
+          if (
+            reason === 'killed' &&
+            killer?.side !== 'ally' &&
+            !ev.revivedBy &&
+            !unit?.mem?.indomPending &&
+            unit && !unit.alive && !unit.removed &&
+            unit.kind === 'op' &&
+            unit.ownerId === pid &&
+            Number.isSafeInteger(unit.uid)
+          ) {
+            pendingDeaths.add(unit);
           }
         }, { priority: -900, owner: 'prediction' });
         attachProbe?.(battle, pid, seeds);
@@ -494,6 +519,7 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
         if (!b.finished) b.step();
         gameSec = Math.max(gameSec, b.time);
       }
+      settlePendingDeaths();
       if (lpLoss + bossOvertimeLoss(gd, gameSec, overtimeAt) >= plan.teamLp) break;
       if (++ticks % 24 === 0) {
         await yieldToHost();
@@ -510,7 +536,13 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
         activateVersion(ctx, mods);
       }
     }
+    settlePendingDeaths();
     if (cancelled()) return null;
+    if (seeds === 1) firstDurationSec = Number((gameSec / GAME_SPEED).toFixed(1));
+    for (const uid of deadInSeed) {
+      const u = units.get(uid);
+      if (u) u.deadSeeds++;
+    }
     totals.push(Math.round(pool.byPlayer.get(pid) ?? 0));
     if (pool.hp <= 0) {
       kills++;
@@ -524,10 +556,18 @@ export async function runBossPrediction(snapshot, ctx, mods, builder, {
     }
     const boss = {
       poolHp, participants, expected, seeds, errors, kills,
+      durationSec: firstDurationSec || undefined,
       killSec: kills ? Number((killTime / kills).toFixed(1)) : null,
       minDamage: Math.min(...totals), maxDamage: Math.max(...totals),
       meanDamage: Math.round(totals.reduce((a, b) => a + b, 0) / seeds),
-      units: [...units.values()].map(u => ({ ...u, damage: Math.round(u.damage / seeds) }))
+      units: [...units.values()].map(u => ({
+        uid: u.uid,
+        name: u.name,
+        damage: Math.round(u.damage / seeds),
+        deaths: u.deaths,
+        avgDeaths: Number((u.deaths / seeds).toFixed(2)),
+        deathRate: Math.round((u.deadSeeds / seeds) * 100),
+      }))
         .sort((a, b) => b.damage - a.damage || a.uid - b.uid),
       elapsedMs: Math.round(performance.now() - start),
     };

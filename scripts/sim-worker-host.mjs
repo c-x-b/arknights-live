@@ -1482,7 +1482,7 @@ async function handleRun(msg) {
         cancelled: () => job.cancelled,
         onResult: (boss, partial) => send({
           type: 'boss', id, partial,
-          boss: { ...boss, limits: probe?.rows(), probeUnavailable: !probe, probeErrors: probe?.failures },
+          boss: { ...boss, limits: probe?.rows(boss.durationSec), probeUnavailable: !probe, probeErrors: probe?.failures },
         }),
       });
       return;

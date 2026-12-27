@@ -131,6 +131,20 @@ export interface SimResult {
 
 export type SimStatus = 'idle' | 'unavailable' | 'disabled' | 'unsupported' | 'running' | 'ready' | 'error';
 
+export interface BossLimitSourceDetail {
+  label: string;
+  mul: number;
+  without: number;
+}
+
+export interface BossLimitTimeline {
+  duration: number;
+  skillTag: string;
+  skillWindows: Array<[number, number]>;
+  /** 压缩时间桶：[秒, 带拐DPH, 去拐本体DPH|null, 精确伤害标签, 是否技能期0/1] */
+  points: Array<[number, number, number | null, string, number]>;
+}
+
 export interface BossLimitRow {
   cause: 'self' | 'assisted' | 'unknown' | 'near';
   uid: number;
@@ -141,6 +155,8 @@ export interface BossLimitRow {
   loss: number;
   base: number | null;
   sources: string[];
+  sourceDetails?: BossLimitSourceDetail[];
+  timeline?: BossLimitTimeline;
   approximate: boolean;
   snapshot: Record<string, unknown>;
 }
@@ -150,6 +166,7 @@ export interface BossPrediction {
   limits?: BossLimitRow[];
   probeUnavailable?: boolean;
   probeErrors?: number;
+  durationSec?: number;
   poolHp: number;
   meanDamage: number;
   minDamage: number;
@@ -161,7 +178,7 @@ export interface BossPrediction {
   errors: number;
   participants: number;
   expected: number;
-  units: Array<{ uid: number; name: string; damage: number; deaths: number }>;
+  units: Array<{ uid: number; name: string; damage: number; deaths: number; avgDeaths?: number; deathRate?: number }>;
 }
 
 export interface SimViewState {

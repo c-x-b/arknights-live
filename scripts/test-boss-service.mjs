@@ -254,7 +254,7 @@ async function batch() {
   assert.equal(failures, 0);
 }
 
-// 通过与观战相同的服务接口复核两种带拐场景，避免仅测试脚本内辅助探针。
+// 通过与观战相同的服务接口复核带拐场景与火陈炎龙豁免，避免仅测试脚本内辅助探针。
 async function verifyAssistExamples() {
   for (const [stamp, name] of [['2026-12-17_21-23-38', '锏'], ['2026-12-05_17-49-21', '赤刃明霄陈']]) {
     const entry = listPrivateRecords().find(r => r.name.startsWith(stamp));
@@ -266,13 +266,14 @@ async function verifyAssistExamples() {
     const result = verify(run, snap);
     const limits = result.limits.filter(l => l.name === name);
     console.log(JSON.stringify({ stamp, name, limitMs: run.limitMs, limits }));
-    const assisted = limits.find(l => l.cause === 'assisted');
-    assert.ok(assisted && assisted.count && Math.ceil(assisted.base) < 300000);
     if (name === '锏') {
+      const assisted = limits.find(l => l.cause === 'assisted');
+      assert.ok(assisted && assisted.count && Math.ceil(assisted.base) < 300000);
       assert.ok(assisted.sources.includes('魔王 S2 鼓舞'));
       assert.ok(assisted.sources.some(label => label.includes('谢拉格挂冰')));
     } else {
-      assert.ok(limits.some(l => l.cause === 'self' && l.base >= 300000));
+      // 赤刃明霄陈炎龙剑气（chen3:wave）已明确豁免，不应在限伤表中出现。
+      assert.equal(limits.some(l => l.snapshot?.damage?.tags?.includes?.('chen3:wave')), false);
     }
   }
 }

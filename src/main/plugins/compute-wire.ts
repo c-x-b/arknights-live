@@ -14,15 +14,28 @@ const fields = (shape: Record<string, Check>): Check => v =>
 const named = { id: text, name: text };
 const unit = { uid: Number.isSafeInteger, name: text };
 const gain = fields({ ...named, avgLayers: num });
+const sourceDetail = fields({ label: text, mul: num, without: num });
+const skillWindow: Check = v => Array.isArray(v) && v.length === 2 && num(v[0]) && num(v[1]);
+const timelinePoint: Check = v =>
+  Array.isArray(v) && v.length === 5 && num(v[0]) && num(v[1]) && optional(num)(v[2]) && text(v[3]) && (v[4] === 0 || v[4] === 1);
+const timeline = fields({
+  duration: num,
+  skillTag: text,
+  skillWindows: list(skillWindow),
+  points: list(timelinePoint),
+});
 const limits = list(fields({
   ...unit, cause: v => ['self','assisted','unknown','near'].includes(String(v)) && text(v),
   skill: text, peak: num, count: num, loss: num, base: optional(num),
-  sources: list(text), approximate: bool, snapshot: record,
+  sources: list(text), sourceDetails: optional(list(sourceDetail)),
+  timeline: optional(timeline), approximate: bool, snapshot: record,
 }));
 const boss = fields({
   poolHp: num, meanDamage: num, minDamage: num, maxDamage: num, killSec: v => v === null || num(v),
+  durationSec: optional(num),
   kills: num, seeds: num, elapsedMs: num, errors: num, participants: num, expected: num,
-  units: list(fields({ ...unit, damage: num, deaths: num })), limits, probeErrors: optional(num),
+  units: list(fields({ ...unit, damage: num, deaths: num, avgDeaths: optional(num), deathRate: optional(num) })),
+  limits, probeErrors: optional(num),
 });
 const regular = fields({
   scheduledCount: num, meanLeaks: num, medianLeaks: num, minLeaks: num, maxLeaks: num,

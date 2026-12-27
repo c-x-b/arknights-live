@@ -158,3 +158,59 @@ for (const order of [[320000, 250000], [250000, 320000]]) {
     ['self', 1, 448000, 320000], ['assisted', 1, 350000, 250000],
   ]);
 }
+
+// 赤刃明霄陈炎龙剑气（chen3:wave）豁免，但普通 S3 斩击（chen3:slash）与特殊标签仍保留，且 seed 1 产出 timeline。
+{
+  const probe = createBossProbe(mods, {}, 'p');
+  const handlers = new Map();
+  const battle = {
+    time: 2,
+    tickCount: 6,
+    allyUnits: [],
+    on(ev, fn) {
+      if (!handlers.has(ev)) handlers.set(ev, []);
+      handlers.get(ev).push(fn);
+    },
+  };
+  const chen = new mods.Unit({ name: '赤刃明霄陈', side: 'ally', kind: 'op', ownerId: 'p', uid: 10, base: { atk: 1000 } });
+  chen.skill = { active: true, def: { index: 2 }, id: 'skchr_chen3_3' };
+  const blaze = new mods.Unit({ name: '烛煌', side: 'ally', kind: 'op', ownerId: 'p', uid: 11, base: { atk: 1000 } });
+  blaze.skill = { active: false, def: { index: 2 }, id: 'skchr_blaze2_3' };
+  const target = new mods.Unit({ name: '首领', side: 'enemy', kind: 'enemy', base: {} });
+  target.isBoss = true;
+  battle.allyUnits = [chen, blaze];
+  probe.attach(battle, 'p', 1);
+
+  for (const fn of handlers.get('tick') ?? []) fn();
+  // 1) 火陈炎龙剑气（500万）应被豁免，不出现在限伤表中
+  battle.bossHitProbe.hit(
+    { source: chen, target, credit: chen, dmg: { amount: 5_000_000, type: 'phys', isSkill: true, tags: ['skill', 'chen3:wave'] } },
+    5_000_000, chen.s, target.s, 5_000_000,
+  );
+  assert.equal(probe.rows().length, 0, 'chen3:wave 应豁免不报限伤');
+
+  // 2) 火陈普通技能斩击与烛煌一天赋熔点引爆应正常捕获，且标签精准
+  battle.time = 6;
+  for (const fn of handlers.get('damageApplied') ?? []) {
+    fn({ source: blaze, credit: blaze, target, amount: 80000, dmg: { isAttack: true, type: 'arts', tags: [] } });
+  }
+  battle.time = 10;
+  battle.bossHitProbe.hit(
+    { source: chen, target, credit: chen, dmg: { amount: 350000, type: 'phys', isSkill: true, tags: ['skill', 'chen3:s3'] } },
+    350000, chen.s, target.s, 350000,
+  );
+  battle.bossHitProbe.hit(
+    { source: blaze, target, credit: blaze, dmg: { amount: 380000, type: 'elemental', isSkill: false, tags: ['talent', 'blazeMelt'] } },
+    380000, blaze.s, target.s, 380000,
+  );
+  const rows = probe.rows(20);
+  assert.equal(rows.length, 2);
+  const meltRow = rows.find(r => r.uid === 11);
+  assert.equal(meltRow.skill, '熔点引爆');
+  assert.ok(meltRow.timeline && meltRow.timeline.points.length >= 2, 'seed 1 应产出 DPH 时间轴');
+  assert.equal(meltRow.timeline.skillTag, 'S3');
+  const chenRow = rows.find(r => r.uid === 10);
+  assert.equal(chenRow.skill, 'S3');
+  assert.ok(chenRow.timeline?.skillWindows?.length >= 1, '开启中的持续技能应记录窗口');
+  console.log('PASS 火陈炎龙豁免、熔点引爆精准标签及 seed 1 DPH 时间轴生成');
+}
