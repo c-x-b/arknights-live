@@ -5,8 +5,9 @@ import { REGULATION_KITS } from '../vendor/stronghold-sim/server/sim/content/ene
 
 const child = 'enemy_1434_dsshel';
 const registries = { KITS: {}, REGULATION_KITS, BOSS_KITS: {}, REGULATION_BOSS_KITS: {}, STATS_ONLY: {} };
-const other = ['10077_mpbarr','1213_mtrsnp','1216_cansld','10123_uareap','2135_shkrbt','10003_trwlpl_2']
+const implemented = ['10077_mpbarr','1213_mtrsnp','1216_cansld','2135_shkrbt','10003_trwlpl_2']
   .map(id => 'enemy_' + id);
+const other = ['enemy_10123_uareap', 'enemy_99999_audit_mock'];
 for (const version of ['v3_1', 'v3_1_1']) {
   const file = new URL('../vendor/stronghold-sim/data/versions/act3autochess-' + version + '/enemies.json', import.meta.url);
   const enemies = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -33,6 +34,7 @@ for (const version of ['v3_1', 'v3_1_1']) {
       assert.ok(find([parent], 0, { [parent]: { ...rec, talents: { bb:t, bbStr:{...tS,[key]:child} } } }));
     }
     assert.ok(find([parent], 0, { [parent]: { ...rec, talents: { bb:t, bbStr:{ '0.enemy_1':child } } } }));
+    assert.deepEqual(audit(implemented).filter(m => implemented.includes(m.key)), []);
     const otherFindings = keys => audit(keys).filter(m => other.includes(m.key));
     assert.deepEqual(otherFindings(other).map(m => m.key), other);
     assert.deepEqual(otherFindings([parent, ...other]), otherFindings(other));
@@ -41,9 +43,14 @@ for (const version of ['v3_1', 'v3_1_1']) {
     for (const r of [0, 0.2, p1+p2]) {
       for (const reason of ['killed','leaked']) {
         const generated = [];
-        kit.death({reason}, {rng:()=>r, spawnEnemy:key=>{generated.push(key);}}, {x:0,y:0});
-        const choice = r < p1 ? 1 : r < p1+p2 ? 2 : 3;
-        assert.deepEqual(generated, reason === 'killed' ? [tS['0.enemy_'+choice]] : []);
+        kit.death(
+          { reason },
+          { rng: () => r, spawnEnemy: key => { generated.push(key); return {}; }, addBuff() {}, fx() {} },
+          { x: 0, y: 0 },
+          {},
+        );
+        const choice = r < p1 ? 1 : r < p1 + p2 ? 2 : 3;
+        assert.deepEqual(generated, reason === 'killed' ? [tS['0.enemy_' + choice]] : []);
       }
     }
   }
