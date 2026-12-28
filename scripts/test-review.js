@@ -7,6 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadChessData } = require('../dist/engine/chess');
 const { readRecord } = require('../dist/engine/record');
+const { LiveEngine, detectSeat } = require('../dist/engine/engine');
+const { resolveChessData } = require('../dist/engine/version');
 const { buildMatchReview, suggestRecordName, summarizeLocalHistory } = require('../dist/engine/review');
 const { VIDEO_PRESETS, normalizeVideoPreferences } = require('../dist/live/video-prefs');
 const { getVideoMeta, extractVideoFrame } = require('../dist/main/video-frames');
@@ -190,6 +192,59 @@ assert.equal(skSum.bestBondLayer, 502);
   const full = readRecord(resolveFixtureRecord('fixture-v3_1_1-multi-full.jsonl'));
   const pubRev = buildMatchReview(full, chess);
   assert.equal(pubRev.meta.cleared, true, 'R15 击杀并结算应通关');
+
+  // 截在休整期，再补一帧心跳。复盘需要还原最后一次有效布阵，包括队友和装备。
+  {
+    const probe = new LiveEngine(resolveChessData(chess, full), detectSeat(full.frames), true);
+    const prefix = [];
+    for (const frame of full.frames) {
+      probe.push(frame);
+      prefix.push(frame);
+      const state = probe.current;
+      if (state.round === 3 && state.phase === 'prep' && state.board.length && ![1, 2].includes(frame.msg)) break;
+    }
+    assert.equal(probe.current.phase, 'prep');
+    const expected = probe.snapshot();
+    expected.wavePlan = [];
+    for (const row of expected.damage) row.recent = [];
+    for (const tail of [[], [{ t: prefix.at(-1).t + 1, dir: 's2c', msg: 1, data: Buffer.alloc(0) }]]) {
+      const partial = buildMatchReview({ ...full, frames: [...prefix, ...tail] }, chess);
+      assert.deepEqual(partial.rounds.at(-1).preBattleState, JSON.parse(JSON.stringify(expected)));
+    }
+  }
+
+  // 复盘时盟约、队伍、预测和归因读到才算。隔不同的帧数读一次，都应与实时引擎当时的画面一致。
+  {
+    const make = () => new LiveEngine(resolveChessData(chess, full), detectSeat(full.frames), true);
+    const live = make();
+    const lazy = [3, 17, 101].map((every) => ({ every, engine: make() }));
+    for (const { engine } of lazy) engine.deferViews();
+    for (const [i, frame] of full.frames.entries()) {
+      live.pushProjected(frame, () => undefined);
+      let now;
+      for (const { every, engine } of lazy) {
+        engine.pushProjected(frame, () => undefined);
+        if (i % every) continue;
+        now ??= JSON.stringify(live.current);
+        assert.ok(JSON.stringify(engine.current) === now, `隔 ${every} 帧读取，第 ${i} 帧（消息 ${frame.msg}）不一致`);
+      }
+    }
+  }
+
+  // 各回合相同的 Ban 位和协防记录指向同一份，传给页面时不重复复制。
+  {
+    const [a, b] = pubRev.rounds.slice(-2).map((r) => r.preBattleState);
+    assert.ok(a.banPool && a.banPool === b.banPool);
+    assert.ok(a.assistances.length && a.assistances[0] === b.assistances[0]);
+  }
+
+  // 数据表由多局共用：缺开局信息的记录不能沿用上一局的自选干员。
+  {
+    const no300 = readRecord(resolveFixtureRecord('fixture-v3_1-multi-no300.jsonl'));
+    const alone = buildMatchReview(no300, loadChessData(root));
+    buildMatchReview(readRecord(resolveFixtureRecord('fixture-v3_1-multi-early-stop.jsonl')), chess);
+    assert.deepEqual(buildMatchReview(no300, chess), alone);
+  }
 
   // 用公开样例拼出 R14 直接结算，分别模拟队伍耗尽、缺尾包和正常击杀。
   const start15 = full.frames.findIndex(f => f.msg === 302 && f.data[2] === 15);

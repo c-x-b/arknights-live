@@ -13,7 +13,13 @@ function analyze(file: string) {
   const stat = fs.statSync(file);
   const sig = stat.size + ':' + stat.mtimeMs;
   const hit = cache.get(file);
-  if (hit?.sig === sig) return hit.review;
+  if (hit) {
+    cache.delete(file);
+    if (hit.sig === sig) {
+      cache.set(file, hit);
+      return hit.review;
+    }
+  }
   const rec = readRecord(file);
   if (!rec.frames.length) throw new Error('记录没有可用帧');
   const review = buildMatchReview(rec, chess, assets);
