@@ -13,6 +13,7 @@ import { Detail } from './Detail';
 import { MatchBar } from './MatchBar';
 import { MatchList } from './MatchList';
 import { Overview } from './Overview';
+import { ReviewLoader } from './review-loader';
 import { withOfficial, localMatch, matchesQuery, type Match } from './model';
 import { calm, useFor } from './motion';
 import { applyTexture } from './texture';
@@ -115,34 +116,65 @@ function useHistory(records: RecordSummary[], rescan: number) {
 /** 已经读完、正在显示的那一局。换对局时先留着上一局，新的读完再一起换。 */
 interface Loaded {
   id: string;
+  file?: string;
+  stamp: string;
   review?: MatchReview;
   error: string;
 }
-function useReview(record: Match | undefined, stamp: string, active: boolean) {
+function useReview(record: Match | undefined, records: RecordSummary[], active: boolean) {
+  const [loader] = useState(() => new ReviewLoader((file) => window.api!.analyzeRecord(file)));
   const [loaded, setLoaded] = useState<Loaded>();
+  const [attempt, setAttempt] = useState(0);
   const id = record?.id,
     file = record?.file;
-  useEffect(() => {
+  const stampOf = (path?: string) => {
+    const info = path && records.find((r) => r.file === path);
+    return info ? info.size + '/' + info.mtimeMs : '';
+  };
+  const stamp = stampOf(file);
+  useLayoutEffect(() => {
     if (!active || !id) return;
-    if (!file) return setLoaded({ id, error: '' });
-    let current = true;
-    // 连着换对局时只读最后停下的那一局。
-    const wait = window.setTimeout(() => {
-      window
-        .api!.analyzeRecord(file)
-        .then((review) => {
-          if (current) setLoaded({ id, review, error: '' });
-        })
-        .catch(() => {
-          if (current) setLoaded({ id, error: '无法分析该记录，请检查文件是否完整。' });
-        });
-    }, 70);
-    return () => {
-      window.clearTimeout(wait);
-      current = false;
-    };
-  }, [id, file, stamp, active]);
-  return loaded;
+    if (!file) return setLoaded({ id, stamp, error: '' });
+    loader.select(file, stamp, (review) => {
+      setLoaded({ id, file, stamp, review, error: review ? '' : '无法分析该记录，请检查文件是否完整。' });
+    });
+    return () => loader.clearSelection();
+  }, [id, file, stamp, active, attempt, loader]);
+  const visible = loaded && loaded.stamp === stampOf(loaded.file) ? loaded : undefined;
+  const pending = active && !!file && (visible?.id !== id || visible?.file !== file);
+  function retry() {
+    setLoaded(undefined);
+    setAttempt((n) => n + 1);
+  }
+  const prefetch = (path?: string) => {
+    const version = stampOf(path);
+    if (path && version) loader.prefetch(path, version);
+  };
+  return { loaded: visible, pending, retry, prefetch };
+}
+
+/** 鼠标在某一局上停一下、或键盘移到它，多半就要点开。返回挂在列表外层的事件。 */
+function useIntent(prefetch: (file?: string) => void) {
+  const now = useRef(prefetch);
+  now.current = prefetch;
+  const waiting = useRef<{ file?: string; timer: number }>({ timer: 0 }).current;
+  useEffect(() => () => window.clearTimeout(waiting.timer), []);
+  return (e: Event) => {
+    const file = (e.target as Element).closest<HTMLElement>('[data-record]')?.dataset.record;
+    if (file === waiting.file) return;
+    window.clearTimeout(waiting.timer);
+    waiting.file = file;
+    if (file) waiting.timer = window.setTimeout(() => now.current(file), 60);
+  };
+}
+
+function ReviewPending() {
+  const [show, setShow] = useState(false);
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => setShow(true), 300);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return show ? <span class="review-pending" role="status" aria-label="正在读取对局" /> : null;
 }
 
 /** 列表开合和进出棋盘时，顶栏左边从原来的位置滑到新位置；正文的宽度一步到位，不跟着每帧重排。 */
@@ -269,7 +301,6 @@ export function Career(props: Props) {
   // 搜索和筛选只影响列表，正在看的对局不跟着换。
   const record = all.find((m) => m.id === selected) ?? filtered[0];
   const file = record?.file;
-  const info = records.find((r) => r.file === file);
   const [playError, setPlayError] = useFor(record?.id ?? '', '');
   const fresh = useRef(false);
   const visit = useCallback((id: string) => {
@@ -313,15 +344,19 @@ export function Career(props: Props) {
   );
   const guideVisible = page === '攻略中心' && !examples;
   const open = page === '对局';
-  const [visited, setVisited] = useState(false);
   useEffect(() => {
-    if (open) {
-      setVisited(true);
-      if (record && selected !== record.id) setSelected(record.id);
-    }
+    if (open && record && selected !== record.id) setSelected(record.id);
   }, [open, record?.id, selected]);
-  const loaded = useReview(record, info ? info.size + '/' + info.mtimeMs : '', visited);
-  const view = loaded && all.find((m) => m.id === loaded.id);
+  const { loaded, pending, retry, prefetch } = useReview(record, records, open && !boardOpen);
+  const intent = useIntent(prefetch);
+  // 停在别的页面时，先把点「对局」会看到的那一局读好；正在打的时候不占用处理器。
+  const ahead = !open && !loading && l.live?.phase !== 'playing' ? file : undefined;
+  useEffect(() => {
+    if (!ahead) return;
+    const timer = window.setTimeout(() => prefetch(ahead), 500);
+    return () => window.clearTimeout(timer);
+  }, [ahead, records]);
+  const view = record && loaded && all.find((m) => m.id === loaded.id && m.file === loaded.file);
   // 在对局页里换对局时保留滚动位置，从别的页面点进来才回到顶部。
   useLayoutEffect(() => {
     if (!open || !fresh.current) return;
@@ -384,7 +419,7 @@ export function Career(props: Props) {
   // 顶栏和下面的内容一起换。
   const barMatch = boardOpen ? boardMatch : (view ?? record);
   const barFile = boardOpen ? boardFile : barMatch?.file;
-  const barReview = barMatch && loaded?.id === barMatch.id ? loaded.review : undefined;
+  const barReview = barMatch && loaded?.id === barMatch.id && loaded.file === barFile ? loaded.review : undefined;
   const { pane, turning } = usePaneMotion(boardOpen, listShown, listFloats);
   // 关掉开发者模式时，收起只在该模式下可用的内容。
   useEffect(() => {
@@ -469,7 +504,7 @@ export function Career(props: Props) {
                     data-tab={tab}
                     class={'nav-tab ' + (page === tab ? 'active' : '')}
                     onClick={() => {
-                      if (tab === '攻略中心' && !examples && !guide) showGuide({ file });
+                      if (tab === '攻略中心' && !examples && !guide) showGuide({ file: open ? barFile ?? undefined : file });
                       else setPage(tab);
                       setDrawer(false);
                     }}
@@ -642,7 +677,15 @@ export function Career(props: Props) {
           >
             <ListToggle open={listShown} onClick={toggleList} />
             <div class="shade" onClick={() => setDrawer(false)} />
-            <aside id="match-list" class="list-view" aria-label="对局记录" inert={!listShown}>
+            <aside
+              id="match-list"
+              class="list-view"
+              aria-label="对局记录"
+              inert={!listShown}
+              onPointerOver={intent}
+              onPointerLeave={intent}
+              onFocusIn={intent}
+            >
               <MatchList
                 matches={shown}
                 current={current}
@@ -666,15 +709,16 @@ export function Career(props: Props) {
                     board={boardOpen}
                     dev={l.devMode}
                     onReview={() => boardOpen && backToReview()}
-                    onBoard={() => !boardOpen && file && void play(file)}
+                    onBoard={() => !boardOpen && barFile && void play(barFile)}
                     guide={() => barFile && showGuide({ file: barFile })}
                   />
                 )}
+                {pending && <ReviewPending />}
               </div>
               {playError && <p class="tag tag-warn play-error">{playError}</p>}
               <div class="match-stage">
                 {board && <div class="board-host">{board}</div>}
-                <main ref={main} class={'main-panel' + (boardOpen ? ' is-away' : '')}>
+                <main ref={main} class={'main-panel' + (boardOpen ? ' is-away' : '')} aria-busy={pending}>
                   {!record ? (
                     empty
                   ) : view ? (
@@ -682,12 +726,13 @@ export function Career(props: Props) {
                       match={view}
                       review={loaded.review}
                       error={loaded.error}
+                      retry={pending ? undefined : retry}
                       replay={(ms) => {
                         if (view.file) void play(view.file, ms);
                       }}
                     />
                   ) : (
-                    visited && <p class="rv-loading">正在读取记录…</p>
+                    pending && <p class="rv-loading">正在读取记录…</p>
                   )}
                 </main>
               </div>

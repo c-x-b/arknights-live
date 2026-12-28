@@ -16,9 +16,10 @@ interface Props {
   review?: MatchReview;
   replay: (ms: number) => void;
   error: string;
+  retry?: () => void;
 }
 /** 复盘分析：整局总览。单回合的内容在棋盘回放里看。换对局时组件都留着，只换数据。 */
-export function Detail({ match: m, review, replay, error }: Props) {
+export function Detail({ match: m, review, replay, error, retry }: Props) {
   const list = useMemo(() => m.demo ?? (review ? roundsOf(review) : []), [review, m.demo]);
   // 没录到开局时不知道模式，出现过协防就一定是联机。
   const coop = m.mode === '联机' || (!m.mode && list.some((r) => r.source?.summary.assist));
@@ -40,7 +41,12 @@ export function Detail({ match: m, review, replay, error }: Props) {
         </filter>
       </svg>
       <div ref={view} class="rv">
-        {error && <p class="tag tag-warn rv-error">{error}</p>}
+        {error && (
+          <p class="tag tag-warn rv-error">
+            {error}
+            {retry && <button class="btn-ghost" onClick={retry}>重试</button>}
+          </p>
+        )}
         <Lineup match={m} fights={fights} list={list} coop={coop} />
         {list.length > 0 && (
           <section ref={flow} class="flow">
