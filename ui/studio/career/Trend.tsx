@@ -1,58 +1,121 @@
-import { useId, useMemo, useState } from 'preact/hooks';
-import { layerValue, sum, type Match, type Round } from './model';
-import { useTween, useWidth } from './motion';
-import { Rail } from './Rail';
-import { bondUrl, enemyUrl, Icon } from './Visuals';
+import type { RefObject } from 'preact';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { BondRail } from './BondRail';
+import { pace, useEntryPlan } from './entry';
+import { layerValue, sum, type Round } from './model';
+import { calm, useSize, useTween } from './motion';
+import { hasSettle, quietRound, type Layered } from './review-model';
+import { enemyUrl, Glyph } from './Visuals';
 
-export interface Layered {
-  id: string;
-  name: string;
-  peak: number;
-  /** 打完最后一回合的层数，森空岛的优先 */
-  end: number | null;
+interface PanelProps {
+  list: Round[];
+  coop: boolean;
+  bonds: Layered[];
+  bond?: Layered;
+  pick: (id: string) => void;
+  replay?: (ms: number) => void;
 }
-/** 整局叠过层的盟约，先按结算层数、再按最高层数排。totals 是层数来源里的总数。 */
-export function layeredBonds(
-  list: Round[],
-  official?: Match['official'],
-  totals: Array<{ bondId: string; name: string; total: number }> = [],
-): Layered[] {
-  const ids = new Map<string, string>();
-  for (const b of totals) if (b.total > 0) ids.set(b.name, b.bondId);
-  for (const row of list) for (const b of row.layers ?? row.bonds) if (b.stack != null) ids.set(b.name, b.id);
-  for (const b of official?.bonds ?? []) if (b.layer != null && !ids.has(b.name)) ids.set(b.name, b.id);
-  return [...ids]
-    .map(([name, id]) => ({
-      id,
-      name,
-      end: official?.bonds.find((x) => x.name === name)?.layer ?? totals.find((x) => x.name === name)?.total ?? null,
-      peak: Math.max(0, ...list.map((row) => layerValue(row, name, false) ?? 0)),
-    }))
-    .filter((b) => b.peak > 0 || (b.end ?? 0) > 0)
-    .sort((a, b) => (b.end ?? -1) - (a.end ?? -1) || b.peak - a.peak);
-}
-
-export function BondPicker({ list, value, pick }: { list: Array<{ id: string; name: string }>; value?: string; pick: (id: string) => void }) {
+/** 逐回合走势：标题、盟约切换和图。 */
+export function TrendPanel({ list, coop, bonds, bond, pick, replay }: PanelProps) {
   return (
-    <Rail class="bond-pick" label="选择盟约" value={value}>
-      {list.map((b) => (
-        <button type="button" class={b.id === value ? 'on' : ''} aria-pressed={b.id === value} onClick={() => pick(b.id)}>
-          <Icon name={b.name} src={bondUrl(b.id)} size={20} />
-          {b.name}
-        </button>
-      ))}
-    </Rail>
+    <div class="flow-trend">
+      <div class="sec-head">
+        <h2 data-no="02">逐回合走势</h2>
+        {bonds.length > 0 && <BondRail list={bonds} value={bond?.id} pick={pick} />}
+      </div>
+      <Trend list={list} coop={coop} bond={bond} settle={hasSettle(list, bonds)} replay={replay} />
+    </div>
   );
 }
 
-/** 最后一回合战斗中还叠过层时，走势图末尾才多一格「结算」。 */
-export function hasSettle(list: Round[], bonds: Layered[]) {
-  const last = list.at(-1);
-  return !last || bonds.some((b) => b.end != null && b.end !== layerValue(last, b.name, false));
+/**
+ * 悬停的回合和它的浮层。首次出现和离开时淡入淡出；在回合之间移动时，近的滑过去，
+ * 要换到另一侧时直接换，免得从鼠标下面横穿。
+ */
+function useRoundCard(host: RefObject<HTMLDivElement | null>) {
+  const [active, setActive] = useState(-1);
+  const leaving = useRef(0),
+    before = useRef<number | null>(null);
+  const select = (index: number) => {
+    const el = host.current;
+    window.clearTimeout(leaving.current);
+    if (index < 0 && active >= 0 && el && !calm()) {
+      el.classList.add('tip-leaving');
+      leaving.current = window.setTimeout(() => {
+        before.current = null;
+        setActive(-1);
+      }, 102);
+      return;
+    }
+    el?.classList.remove('tip-leaving');
+    setActive(index);
+  };
+  useLayoutEffect(() => () => window.clearTimeout(leaving.current), []);
+  // 内容多的回合往上让，整张浮层留在看得见的范围里。
+  useLayoutEffect(() => {
+    const chart = host.current,
+      tip = chart?.querySelector<HTMLElement>('.tr-tip');
+    if (!chart || !tip) return;
+    const view = chart.closest('.main-panel')!;
+    const fit = () => {
+      const top = chart.getBoundingClientRect().top,
+        port = view.getBoundingClientRect();
+      const y = Math.max(Math.max(6, port.top), Math.min(top + 4, Math.min(innerHeight, port.bottom) - 8 - tip.offsetHeight));
+      tip.style.top = y - top + 'px';
+    };
+    const size = new ResizeObserver(fit);
+    size.observe(tip);
+    size.observe(chart);
+    fit();
+    view.addEventListener('scroll', fit, { passive: true });
+    window.addEventListener('resize', fit);
+    return () => {
+      size.disconnect();
+      view.removeEventListener('scroll', fit);
+      window.removeEventListener('resize', fit);
+    };
+  }, [active >= 0]);
+  useLayoutEffect(() => {
+    const tip = host.current?.querySelector<HTMLElement>('.tr-tip');
+    if (!tip) return void (before.current = null);
+    const x = Number(tip.dataset.x),
+      old = before.current,
+      moving = tip.getAnimations().find((a) => a.id === 'shift');
+    const from = moving ? new DOMMatrixReadOnly(getComputedStyle(tip).transform).m41 : old;
+    before.current = x;
+    if (calm() || old === null || old === x) return;
+    for (const a of tip.getAnimations()) if (a.id === 'shift' || a.id === 'swap') a.cancel();
+    if (Math.abs(x - old) > tip.offsetWidth * 0.76) tip.animate([{ opacity: 0.45 }, { opacity: 1 }], { id: 'swap', duration: 108 });
+    else tip.animate([{ transform: `translateX(${from}px)` }, { transform: `translateX(${x}px)` }], { id: 'shift', duration: 132, easing: 'cubic-bezier(.2,.8,.22,1)' });
+  }, [active]);
+  return [active, select] as const;
 }
 
-/** 没漏怪、联机时也没有兜怪的普通回合。 */
-export const quietRound = (r: Round, coop: boolean) => !r.source?.isBoss && r.leaks === 0 && (!coop || r.cover === 0);
+/** 柱子和圆圈的图例，放在图的左上角。 */
+function Legend({ list, coop }: { list: Round[]; coop: boolean }) {
+  return (
+    <div class="legend">
+      {list.some((r) => r.leaks != null) && (
+        <span>
+          <Glyph kind="leak" />
+          漏怪
+        </span>
+      )}
+      {coop && list.some((r) => r.cover != null) && (
+        <span>
+          <Glyph kind="cover" />
+          兜怪
+        </span>
+      )}
+      {list.some((r) => quietRound(r, coop)) && (
+        <span>
+          <i class="o" />
+          零漏
+        </span>
+      )}
+    </div>
+  );
+}
 
 type Point = [x: number, y: number];
 /** 单调三次插值：曲线平滑，但不会冲过数据点。 */
@@ -82,34 +145,33 @@ interface Props {
   /** 点回合跳到棋盘回放；没有录像文件时不能点。 */
   replay?: (ms: number) => void;
 }
-export function Trend({ list, coop, bond, settle, replay }: Props) {
-  const [host, W] = useWidth<HTMLDivElement>();
-  const [hover, setHover] = useState(-1);
+function Trend({ list, coop, bond, settle, replay }: Props) {
+  const [host, W, H] = useSize<HTMLDivElement>();
+  const [hover, setHover] = useRoundCard(host);
+  const plan = useEntryPlan();
   const id = useId();
   const end = bond?.end ?? null;
   const n = list.length + (settle ? 1 : 0);
-  const layers = useMemo(() => {
-    const all = [...list.map((r) => (bond ? layerValue(r, bond.name, false) : null)), ...(settle ? [end] : [])];
-    // 开始叠层之前只留最后一个 0，曲线从那里升起。
-    const first = all.findIndex(Boolean);
-    return all.map((v, i) => (i < first - 1 ? null : v));
-  }, [list, bond?.name, end, settle]);
+  const layers = useMemo(
+    () => [...list.map((r) => (bond ? layerValue(r, bond.name, false) : null)), ...(settle ? [end] : [])],
+    [list, bond?.name, end, settle],
+  );
   const most = Math.max(1, ...layers.map((v) => v ?? 0));
-  const level = useTween(layers.map((v) => (v ?? 0) / most), 650, 0, true);
-  const [drawn] = useTween([1], 1300, 200);
+  const level = useTween(layers.map((v) => (v ?? 0) / most), [360, 0], true);
+  const [drawn] = useTween([1], () => pace(plan, 'line', 1300, 200));
 
-  const H = Math.round(Math.min(360, Math.max(248, W * 0.4)));
   const base = H - 28,
-    top = 34,
+    top = 36,
     tall = base - top,
     cw = W / n;
   const x = (i: number) => (i + 0.5) * cw;
   const leak = (r: Round) => (r.source?.isBoss ? 0 : (r.leaks ?? 0));
   const cover = (r: Round) => (r.source?.isBoss || !coop ? 0 : (r.cover ?? 0));
   const worst = Math.max(1, ...list.map((r) => leak(r) + cover(r)));
+  const heap = useTween(list.flatMap((r) => [leak(r) / worst, cover(r) / worst]), [360, 0], true);
   const bar = (v: number, i: number) => {
     const grow = Math.min(1, Math.max(0, (drawn * 1.3 - i / n) * 3.4));
-    return ((tall * 0.46 * v) / worst) * grow;
+    return tall * 0.46 * v * grow;
   };
   const wide = Math.min(20, cw * 0.4);
 
@@ -124,31 +186,36 @@ export function Trend({ list, coop, bond, settle, replay }: Props) {
   const dots = runs.flat();
   // 后面陡升时，数字往左让开曲线。
   const lean = (i: number) => (i + 1 < n && layers[i + 1] != null && (level[i + 1] - level[i]) * tall > 24 ? 9 : 0);
-  const labelY = new Map(dots.filter((d) => layers[d.i]).map((d) => [d.i, d.at[1] - 12]));
+  // 左上角是图例；前几回合的点升到图例旁边时，数字写到点的下面。
+  const labelY = new Map(
+    dots.filter((d) => layers[d.i]).map((d) => [d.i, d.at[1] + (d.at[0] < 205 && base - (tall * layers[d.i]!) / most < 52 ? 20 : -12)]),
+  );
   // 柱子的数字和曲线的数字挤在一起时，柱子的数字让到上方。
   const barY = list.map((r, i) => {
-    const total = leak(r) + cover(r);
-    if (!total) return null;
-    const y = base - bar(total, i) - 8,
+    if (!leak(r) && !cover(r)) return null;
+    const y = base - bar(heap[2 * i] + heap[2 * i + 1], i) - 8,
       other = labelY.get(i);
     return other != null && y > other - 16 && y < other + 26 ? other - 16 : y;
   });
   const shown = (i: number) => Math.min(1, Math.max(0, (drawn * n * 1.1 - i) * 1.2));
   const r = list[hover];
+  const beam = Math.max(45, W * 0.105);
 
   return (
-    <div ref={host} class="trend" style={{ height: H + 'px' }} onMouseLeave={() => setHover(-1)}>
+    <div ref={host} class="trend" onMouseLeave={() => setHover(-1)}>
       {W > 0 && (
         <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="逐回合走势">
           <defs>
             <linearGradient id={id + 'fill'} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#ffcc00" stop-opacity=".26" />
-              <stop offset="1" stop-color="#ffcc00" stop-opacity="0" />
+              <stop class="s-area" offset="0" stop-opacity=".26" />
+              <stop class="s-area" offset="1" stop-opacity="0" />
             </linearGradient>
-            <linearGradient id={id + 'line'} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2={W} y2="0">
-              <stop offset="0" stop-color="#9c7f12" />
-              <stop offset=".55" stop-color="#ffcc00" />
-              <stop offset="1" stop-color="#ffdf5c" />
+            <linearGradient id={id + 'scan'} class="scan" gradientUnits="userSpaceOnUse" x1={-beam} x2={beam} y1="0" y2="0">
+              <stop offset="0" stop-opacity="0" />
+              <stop offset=".31" stop-opacity=".3" />
+              <stop class="core" offset=".52" stop-opacity="1" />
+              <stop offset=".68" stop-opacity=".48" />
+              <stop offset="1" stop-opacity="0" />
             </linearGradient>
             <linearGradient id={id + 'boss'} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stop-color="#fff" stop-opacity="0" />
@@ -158,12 +225,12 @@ export function Trend({ list, coop, bond, settle, replay }: Props) {
               <rect x="0" y="0" width={W * drawn} height={H} />
             </clipPath>
           </defs>
-          {list.map((row, i) => row.source?.isBoss && <rect class="tr-boss" x={i * cw} y={top - 20} width={cw} height={base - top + 20} fill={`url(#${id}boss)`} />)}
-          {hover >= 0 && <rect class="tr-band" x={hover * cw} y={top - 26} width={cw} height={base - top + 26} />}
+          {list.map((row, i) => row.source?.isBoss && <rect class="tr-boss" x={i * cw} y={top - 22} width={cw} height={base - top + 22} fill={`url(#${id}boss)`} />)}
+          {hover >= 0 && <rect class="tr-band" x={hover * cw} y={top - 22} width={cw} height={base - top + 22} />}
           <line class="tr-base" x1="0" x2={W} y1={base} y2={base} />
           {list.map((row, i) => {
-            const a = bar(leak(row), i),
-              b = bar(cover(row), i);
+            const a = bar(heap[2 * i], i),
+              b = bar(heap[2 * i + 1], i);
             return (
               <g>
                 {a > 0 && <rect class="tr-leak" x={x(i) - wide / 2} y={base - a} width={wide} height={a} />}
@@ -174,13 +241,21 @@ export function Trend({ list, coop, bond, settle, replay }: Props) {
           })}
           <g clip-path={`url(#${id}reveal)`}>
             {runs.map((run) => {
-              const line = curve(run.map((d) => d.at));
+              const line = curve(run.map((d) => d.at)),
+                under = `${line}L${run[run.length - 1].at[0]} ${base}L${run[0].at[0]} ${base}Z`,
+                brush = `url(#${id}scan)`;
               return (
                 <>
+                  {run.length > 1 && <path d={under} fill={`url(#${id}fill)`} stroke="none" />}
+                  <path class="tr-line-edge" d={line} />
+                  <path class="tr-line" d={line} />
                   {run.length > 1 && (
-                    <path d={`${line}L${run[run.length - 1].at[0]} ${base}L${run[0].at[0]} ${base}Z`} fill={`url(#${id}fill)`} stroke="none" />
+                    <g class="scan-pass">
+                      <path d={under} fill={brush} stroke="none" opacity=".11" />
+                      <path d={line} fill="none" stroke={brush} stroke-width="9" opacity=".17" />
+                      <path d={line} fill="none" stroke={brush} stroke-width="3" opacity=".92" />
+                    </g>
                   )}
-                  <path class="tr-line" d={line} stroke={`url(#${id}line)`} />
                 </>
               );
             })}
@@ -206,14 +281,15 @@ export function Trend({ list, coop, bond, settle, replay }: Props) {
               </g>
             );
           })}
-          {dots.filter((d) => layers[d.i]).map((d) => (
-            <circle class={'tr-dot' + (d.i === hover ? ' on' : '')} cx={d.at[0]} cy={d.at[1]} r={d.i === hover ? 5.5 : 3.5} opacity={shown(d.i)} />
+          {dots.map((d) => (
+            <circle class={'tr-dot' + (d.i === hover ? ' on' : '')} cx={d.at[0]} cy={d.at[1]} r={d.i === hover ? 5.5 : layers[d.i] ? 3.5 : 2.5} opacity={shown(d.i)} />
           ))}
+          {hover >= 0 && layers[hover] != null && <circle key={hover} class="tr-ring" cx={x(hover)} cy={base - tall * level[hover]} r="9.5" />}
           <g class="tr-num">
             {dots.map(
               (d) =>
                 !!layers[d.i] && (
-                  <text x={d.at[0] - lean(d.i)} y={labelY.get(d.i)} opacity={shown(d.i)} class={d.i === n - 1 || d.i === hover ? 'on' : ''}>
+                  <text x={d.at[0] - lean(d.i)} y={labelY.get(d.i)} opacity={shown(d.i)} class={'bond-value' + (d.i === n - 1 || d.i === hover ? ' on' : '')}>
                     {layers[d.i]}
                   </text>
                 ),
@@ -238,6 +314,7 @@ export function Trend({ list, coop, bond, settle, replay }: Props) {
           </g>
         </svg>
       )}
+      <Legend list={list} coop={coop} />
       <div class="tr-hits">
         {list.map((row, i) => (
           <button
@@ -251,7 +328,7 @@ export function Trend({ list, coop, bond, settle, replay }: Props) {
             onClick={() => row.ms != null && replay?.(row.ms)}
           />
         ))}
-        {settle && <span />}
+        {settle && <span onMouseEnter={() => setHover(-1)} />}
       </div>
       {r && <Tip r={r} coop={coop} bond={bond} layer={layers[hover]} before={layers[hover - 1]} x={x(hover)} cw={cw} W={W} play={!!replay && r.ms != null} />}
     </div>
@@ -276,7 +353,7 @@ function Tip({ r, coop, bond, layer, before, x, cw, W, play }: TipProps) {
     boss = r.source?.isBoss;
   const rows: Array<[string, preact.ComponentChildren]> = [];
   const add = (label: string, value: preact.ComponentChildren) => value != null && value !== '' && rows.push([label, value]);
-  if (bond && layer) add(bond.name, <>{layer}{before != null && layer > before && <em>+{layer - before}</em>}</>);
+  if (bond && layer != null) add(bond.name, <>{layer}{before != null && layer > before && <em>+{layer - before}</em>}</>);
   if (!boss) {
     add('漏怪', r.leaks != null ? <span class={r.leaks ? 'is-leak' : ''}>{r.leaks}</span> : null);
     if (coop) add('兜怪', r.cover != null ? <span class={r.cover ? 'is-cover' : ''}>{r.cover}</span> : null);
@@ -284,22 +361,17 @@ function Tip({ r, coop, bond, layer, before, x, cw, W, play }: TipProps) {
   add('生命', r.hp != null ? <>{r.hp}{!!r.hpLoss && <em class="is-leak">−{r.hpLoss}</em>}</> : null);
   add('商店', r.tier != null ? <>{r.tier} 本{c?.termUp && <em>升本</em>}</> : null);
   add('花费', r.expenses ? sum(r.expenses) + ' G' : null);
-  if (r.source && r.expenses) add('刷新', r.source.shop.refreshes || null);
+  if (r.source && r.expenses) add('刷新', r.source.shop.refreshes + ' 次');
   const words: Array<[string, string]> = [];
   if (c?.newElites.length) words.push(['新精锐', c.newElites.join('、')]);
   for (const d of c?.decisions ?? []) words.push([d.kind, d.pick]);
   const right = x + cw / 2 + 10,
     left = right + TIP > W ? Math.max(0, x - cw / 2 - 10 - TIP) : right;
   return (
-    <div class="tr-tip" style={{ width: TIP + 'px', transform: `translateX(${left}px)` }}>
+    <div class="tr-tip" data-x={left} style={{ width: TIP + 'px', transform: `translateX(${left}px)` }}>
       <div class="tip-head">
         <b>R{r.number}</b>
         <span>{(boss ? s?.bossName : s?.enemyTypeName) ?? ''}</span>
-        {play && (
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M5 3.5 12 8l-7 4.5z" />
-          </svg>
-        )}
       </div>
       <dl>
         {rows.map(([k, v]) => (
@@ -315,6 +387,14 @@ function Tip({ r, coop, bond, layer, before, x, cw, W, play }: TipProps) {
           {v}
         </p>
       ))}
+      {play && (
+        <div class="tip-go">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5 3.5 12 8l-7 4.5z" />
+          </svg>
+          点击查看这一回合的棋盘
+        </div>
+      )}
     </div>
   );
 }

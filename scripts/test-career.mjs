@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { examples } from '../ui/studio/career/demo.ts';
-import { withOfficial, localMatch, localHighlights, layerValue, matchesQuery, rate, roundsOf, damageText, roundDamage, shopGroups, roundSpans, blankReason, resolveSklandStrategy } from '../ui/studio/career/model.ts';
+import { withOfficial, localMatch, localHighlights, layerValue, matchesQuery, rate, roundsOf, damageText, roundDamage, shopGroups, roundSpans, blankReason, resolveSklandStrategy, teamDamage } from '../ui/studio/career/model.ts';
+import { cashOf, fightsOf, layeredBonds, lifeOf, sourcesOf, strategySteps, teamOf } from '../ui/studio/career/review-model.ts';
 
 assert.equal(examples.length, 20);
 assert.ok(examples.every(m => !m.file && m.demo.length && m.id.startsWith('sample-')));
@@ -21,6 +22,8 @@ assert(matchesQuery(row, '复奏'));
 assert(matchesQuery({...row, units:[{name:'华法琳'}]}, '华法琳'));
 assert(matchesQuery({...row, bonds:[{name:'精准'}]}, '精准'));
 assert(!matchesQuery(row, '不存在'));
+assert(matchesQuery({...row, bonds:[{name:'精准'}]}, ' 复奏  精准 '), '空格隔开的词都要找到');
+assert(!matchesQuery({...row, bonds:[{name:'精准'}]}, '复奏 炎'));
 assert.equal(rate([row]).value, null);
 assert.equal(localMatch(rec, {finalHp: 0}).result, 'loss');
 assert.equal(localMatch(rec, {finalHp: 10, bossDefeatedTeam: true}).result, 'loss');
@@ -204,6 +207,97 @@ console.log('PASS source pairing, conflicting costs, ambiguous matches, interrup
  assert.deepEqual(localHighlights([]),{favorite:undefined,stack:null,streak:0});
  console.log('PASS local profile highlights: favorite strategy, top stack, streak');
 }
+{
+  // 首领回合的阵容按总伤害从高到低，没有伤害的排最后。
+  const list=[{number:14,board:[{name:'a',damage:5},{name:'b'},{name:'c',damage:9}],bench:[],bonds:[],notes:[]}];
+  const [f]=fightsOf({boss14:14,units:[]},list,true);
+  assert.deepEqual([f.units.map(u=>u.name),f.total,f.share],[['c','a','b'],14,null]);
+
+  // 层数来源从多到少；总数大于来源之和时，差额也按大小排进去。
+  const source=(name,stacks)=>({kind:'char',name,stacks});
+  const review={covenantAttribution:{bonds:[{bondId:'x',name:'炎',total:100,sources:[source('甲',10),source('乙',50),source('丙',0)]}]}};
+  const [bond]=layeredBonds([],undefined,review.covenantAttribution.bonds);
+  const got=sourcesOf(review,bond);
+  assert.deepEqual([got.total,got.rows.map(r=>[r.name,r.stacks,r.share])],[100,[['乙',50,.5],['未记录来源',40,.4],['甲',10,.1]]]);
+  // 森空岛的结算层数更高时，和走势图末尾用同一个总数。
+  assert.equal(sourcesOf(review,{...bond,end:160}).total,160);
+  assert.deepEqual(sourcesOf(review,{id:'none',name:'无',peak:3,end:null}),{total:0,rows:[]});
+  // 归因多算时，总数仍是服务器记的层数，占比加起来还是 1。
+  const over=sourcesOf({covenantAttribution:{bonds:[{bondId:'x',name:'炎',total:50,sources:[source('甲',20),source('乙',40)]}]}},{...bond,end:50});
+  assert.deepEqual([over.total,over.rows.length,over.rows.reduce((n,r)=>n+r.share,0)],[50,2,1]);
+
+  // 精锐装备只在 eq 里带 ★，名字里没有。
+  const worn=roundsOf({meta:{modeId:'mode_single_19'},rounds:[{round:3,isBoss:false,changes:{decisions:[],newElites:[],newEquips:[]},summary:{activeBonds:[],peakBonds:[]},
+    preBattleState:{phase:'battle',bench:[],board:[{n:'甲',av:'a',star:'',eq:['电话机★','饮料'],eqn:['电话机','虹彩活血饮料'],x:1,y:1}]}}]})[0];
+  assert.deepEqual(worn.board[0].gear,['精锐电话机','虹彩活血饮料']);
+
+  // 占全队的比例只在四个人都有确切数字，或首领已被打掉时才算。
+  const four=(source,damage=10)=>Array.from({length:4},(_,i)=>({seat:i+1,source,damage}));
+  assert.equal(teamDamage({players:four('settlement')},'mode_multi_normal'),40);
+  assert.equal(teamDamage({players:four('ranking'),defeated:true,bossMaxHp:99},'mode_multi_normal'),99);
+  assert.equal(teamDamage({players:[...four('settlement').slice(1),{seat:1,source:'ranking',damage:10}]},'mode_multi_normal'),0);
+  assert.equal(teamDamage({players:four('settlement')},'mode_single_19'),0);
+
+  // 策略历史：普通局只列开局和更换，追随者们逐回合列抽到的指令。
+  const played=(bands,extra={})=>({strategy:{initialBand:bands[0],...extra},rounds:bands.map((commandBand,i)=>({round:i+1,preBattleState:{},summary:{commandBand}}))});
+  assert.deepEqual(strategySteps({},played(['复奏','复奏','坚雷','坚雷'])),[{round:1,names:['复奏']},{round:3,names:['复奏','坚雷']}]);
+  assert.deepEqual(strategySteps({},played(['复奏','复奏'])),[{round:1,names:['复奏']}]);
+  assert.deepEqual(strategySteps({},played(['苏苏洛','苏苏洛'],{initialBandId:'band_random',roundCommands:[{round:1,band:'苏苏洛'},{round:2,band:'苏苏洛'}]})).map(s=>s.round),[1,2]);
+
+  // 支出和收入各自统计，对不上账的回合不当成 0。
+  const rows=[{number:1,expenses:[3,0,2,0,0],income:[5,0,0,0,0,0]},{number:2,expenses:[1,0,0,0,0]},{number:3}];
+  const out=cashOf(rows,'out'),gain=cashOf(rows,'in');
+  assert.deepEqual([out.total,out.items.map(i=>[i.name,i.v]),out.missing],[6,[['干员',4],['刷新',2]],[3]]);
+  assert.deepEqual([gain.total,gain.missing],[5,[2,3]]);
+  assert.equal(cashOf([{number:1}],'out').total,null);
+}
+{
+  // 队友：出局、没参战、没有数据是三回事，都不能写成 0。
+  const cov=(name,stackCount,extra)=>({id:name,name,stack:true,stackCount,active:true,count:3,source:'server',syncedAt:0,...extra});
+  const make=(hps,extra={})=>({
+    meta:{modeId:'mode_multi_normal',mySeat:1,t0:1000,finalHp:20,...extra.meta},
+    strategy:{band:'复奏',switched:[]},
+    teamProfiles:[1,2].map(seat=>({seat,isMe:seat===1,profile:{initialBandId:seat===1?'band_bonus':'band_pith'}})),
+    assistSummary:{rounds:1,bySeat:[{seat:1,leakedIntoAssist:2,caughtForTeam:3},{seat:2,leakedIntoAssist:4,caughtForTeam:0}]},
+    damage:extra.damage??[],
+    rounds:hps.map((hp,i)=>({
+      round:(extra.from??1)+i, startMs:i*100, isBoss:(extra.from??1)+i>=14,
+      summary:{leaks:extra.leaks?.[i]??0,assist:i===0?{}:null},
+      preBattleState:{players:[{seat:1,hp:20,bandName:'复奏',covenants:[]},
+        ...(hp===undefined?[]:[{seat:2,hp,bandName:extra.bands?.[i]??'Pith',covenants:hp?[cov('炎',10*(i+1),{syncedAt:1000+i*100}),cov('远见',99,{active:false}),cov('坚守',null,{source:'lineup'})]:[]}])]},
+    })),
+  });
+  const me={strategy:'复奏',leaks:2,cover:3};
+  assert.deepEqual(lifeOf(make([20,18,0,0]),2),{state:'out',from:2,to:2});
+  assert.deepEqual(lifeOf(make([20,null,null,0]),2),{state:'out',from:1,to:3},'中间没录到时给出范围');
+  assert.deepEqual(lifeOf(make([20,0,5]),2),{state:'playing'},'后来又有生命就不算出局');
+  assert.deepEqual(lifeOf(make([0,0]),2),{state:'absent'});
+  assert.deepEqual(lifeOf(make([0,0],{from:12}),2),{state:'gone'},'中途开始记录时不知道何时离场');
+  assert.deepEqual(lifeOf(make([undefined,undefined]),2),{state:'unknown'});
+  assert.deepEqual(lifeOf(make([9,9],{meta:{finalHp:0}}),1),{state:'out',from:2,to:2});
+  assert.deepEqual(lifeOf(make([9,9],{from:14,meta:{finalHp:0}}),1),{state:'playing'},'首领战输掉是全队结束');
+
+  const mate=(review,m=me)=>teamOf(m,review).rows[1];
+  const out=mate(make([20,18,0,0]));
+  assert.deepEqual([out.bonds.round,out.bonds.list.map(b=>[b.name,b.stack,b.active])],[2,[['炎',20,true],['远见',99,false]]],'出局后看出局前最后一次盟约，推算的不算');
+  assert.deepEqual([out.leaks,out.cover],[{v:4,least:false},{v:0,least:false}]);
+  const stale=make([20,18,18]);
+  stale.rounds[2].preBattleState.players[1].covenants=stale.rounds[1].preBattleState.players[1].covenants;
+  assert.equal(mate(stale).bonds.round,2,'沿用旧快照时按同步时间标回合');
+  // 人人漏怪没有协防阶段，队友至少各漏一只；自己的整局数算不出来时，队友也只有下限。
+  assert.deepEqual(mate(make([20,18],{leaks:[0,5]})).leaks,{v:5,least:true});
+  const part=mate(make([20,18]),{strategy:'复奏'});
+  assert.deepEqual([part.leaks,part.cover],[{v:4,least:true},null]);
+  const none=mate(make([0,0]));
+  assert.deepEqual([none.leaks,none.cover,none.bonds],[null,null,null]);
+
+  const damage=[14,15].map(round=>({round,players:[{seat:1,source:'reported',damage:7},{seat:2,source:round===14?'ranking':'settlement',damage:round===14?30:0}]}));
+  assert.deepEqual(mate(make([20,20],{from:14,damage})).damage,[{v:30,least:true},{v:0,least:false}]);
+  assert.deepEqual(mate(make([20,0],{from:14,damage})).damage,[{v:30,least:true},null],'R14 出局后没有参加 R15');
+  assert.deepEqual(mate(make([20,20],{bands:['Pith','苏苏洛']})).strategies,['Pith','苏苏洛']);
+  assert.deepEqual(teamOf(me,make([20])).rows[0].strategies,['复奏']);
+}
+console.log('PASS review page: damage order, layer sources, cash sides, teammate life, covenants and lower bounds');
 {
  // 界面目录会完整打进每个增量补丁（上限 5 MiB），图片只能放在 assets/。
  const root=new URL('../',import.meta.url),files=dir=>fs.readdirSync(new URL(dir,root),{recursive:true}).map(String);

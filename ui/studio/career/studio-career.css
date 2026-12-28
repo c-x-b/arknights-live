@@ -1,16 +1,13 @@
 @scope (.career) to (.st-replay) {
   :scope { flex:1; min-height:0; }
   :scope[hidden], [hidden] { display:none !important; }
-  .nav-tab, .match-item { appearance:none; background:transparent; border:0; cursor:pointer; }
+  .nav-tab { appearance:none; background:transparent; border:0; cursor:pointer; }
   .nav-tab { border-bottom:2px solid transparent; }
   .nav-tab.active { border-bottom-color:var(--accent); }
   .topbar-brand {cursor:pointer;}
   .brand-mark {display:grid;place-items:center;background:var(--accent);color:#111;font-weight:900;}
   .brand-title {font-size:15px;}
   .brand-ver {font-size:11px;font-weight:600;color:var(--muted);letter-spacing:0.02em;line-height:1;margin-left:-4px;align-self:flex-end;padding-bottom:3px;font-variant-numeric:tabular-nums;}
-  .match-item {width:100%;text-align:left;color:inherit;border-bottom:1px solid var(--line);}
-  .match-item.active {background:var(--surface-3);}
-  .match-item:hover {background:var(--surface-2);}
   .skland-pill {cursor:pointer;padding-right:10px;}
   .gf-menu.quick {width:452px;max-height:calc(100vh - 120px);overflow:auto;padding:0;}
   .index-note {text-align:center;color:var(--muted);}
@@ -50,45 +47,8 @@
   .companion .st-btn:hover:not(:disabled) {border-color:var(--accent);}
   .companion .st-btn.primary:hover:not(:disabled) {background:#ffe066;}
   .companion .st-btn:disabled {opacity:.55;}
-  .match-strategy>.gi,.match-bar>.gi {border:1px solid var(--line-strong);background:var(--surface-2);}
   .gf-menu.quick .companion {flex:none;}
-  .main-panel {overflow-anchor:none;}
   .topbar {position:relative;}
-  .main-panel {container-type:inline-size;}
-}
-
-/* 对局页：搜索栏与单局顶栏同高，合成一行，最左侧是列表的收起按钮；下方是对局列表和复盘或棋盘 */
-@scope (.career) to (.st-replay) {
-  .matches-pane.list-off {grid-template-columns:minmax(0,1fr);}
-  .sidebar.floating {position:absolute;inset:0 auto 0 0;width:320px;z-index:32;}
-  .shade {position:absolute;inset:0;background:#0008;z-index:31;}
-  .list-toggle {flex:none;width:46px;height:53px;display:grid;place-items:center;padding:0;color:var(--text-2);background:none;border:0;cursor:pointer;}
-  .list-toggle svg {width:18px;height:18px;stroke-width:1.6;}
-  .list-toggle:hover {color:var(--accent);background:var(--surface-2);}
-  .list-toggle:focus-visible {outline:1px solid var(--accent);outline-offset:-2px;}
-  .match-top {flex:none;display:flex;min-width:0;background:var(--surface);}
-  .match-top>.list-toggle {height:54px;border-bottom:1px solid var(--line-strong);}
-  .match-top>.match-bar {flex:1;}
-  .match-view {display:flex;flex-direction:column;min-width:0;min-height:0;}
-  .match-view>.main-panel {flex:1;min-height:0;}
-  .match-bar {--mark:var(--muted);flex:none;box-sizing:border-box;height:54px;display:flex;align-items:center;gap:14px;min-width:0;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--line-strong);border-left:4px solid var(--mark);}
-  .match-bar.win {--mark:var(--win);}
-  .match-bar.loss {--mark:var(--loss);}
-  .match-bar>.gi {flex:none;}
-  .mb-result {flex:none;display:flex;align-items:baseline;gap:8px;white-space:nowrap;}
-  .mb-result b {font-size:22px;line-height:1;color:var(--mark);}
-  .mb-result span {font-family:var(--num-font);font-size:15px;font-weight:700;color:var(--text-2);}
-  .mb-title {margin:0;min-width:0;font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .mb-end {flex:none;margin-left:auto;display:flex;align-items:center;gap:10px;}
-  div.mb-end {align-self:stretch;}
-  .play-error {flex:none;margin:8px 16px;}
-  .view-tabs {align-self:stretch;display:flex;flex:none;}
-  .view-tabs button {padding:2px 12px 0;font-size:12.5px;background:none;border:0;border-bottom:2px solid transparent;cursor:pointer;}
-  .view-tabs button.active {font-weight:600;border-bottom-color:var(--accent);}
-  .view-tabs button {white-space:nowrap;color:var(--text-2);}
-  .view-tabs button.active {color:var(--text);}
-  .view-tabs button:not(.active):hover {color:var(--text);background:var(--surface-2);}
-  .view-tabs button:focus-visible {outline:1px solid var(--accent);outline-offset:-2px;}
 }
 
 @scope (.career) to (.st-replay) {

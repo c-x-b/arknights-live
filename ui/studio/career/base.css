@@ -441,23 +441,6 @@ svg {
   gap: 18px;
 }
 
-.matches-pane {
-  display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
-  overflow: hidden;
-}
-
-.main-panel {
-  min-width: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 22px 26px 42px;
-  background-color: var(--bg);
-  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
-  background-size: 20px 20px;
-  background-position: 0 0;
-}
-
 .detail-view {
   display: flex;
   flex-direction: column;
@@ -541,7 +524,7 @@ svg {
   .topbar-brand .brand-sub { display: none; }
   .nav-tab .label-en { display: none; }
   .gf-active-chips { display: none; }
-  .overview-pane, .main-panel { padding: 16px 16px 36px; }
+  .overview-pane { padding: 16px 16px 36px; }
 }
 
 /* ==========================================================

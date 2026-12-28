@@ -5,7 +5,7 @@ import type { ViewState } from '@shared/types';
 import type { RecordSummary } from '../types';
 import bands from './bands.json' with { type: 'json' };
 
-const bandNameById: Record<string, string> = Object.fromEntries(
+export const bandNameById: Record<string, string> = Object.fromEntries(
   Object.entries(bands as Record<string, string>).map(([name, id]) => [id, name]),
 );
 
@@ -115,18 +115,20 @@ export const rate = (rows: Match[]) => {
 };
 
 export function matchesQuery(m: Match, query: string) {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return [
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const fields = [
     m.strategy,
     m.official?.strategyName,
-    m.file,
+    m.file?.split(/[\\/]/).pop(),
     m.mode,
     m.difficulty,
     m.date,
     ...m.bonds.map((b) => b.name),
     ...m.units.map((u) => u.name),
-  ].some((value) => value?.toLowerCase().includes(q));
+  ].map((value) => value?.toLowerCase() ?? '');
+  // 空格隔开的几个词都要能找到
+  return words.every((word) => fields.some((field) => field.includes(word)));
 }
 
 export function localMatch(rec: RecordSummary, item?: LocalHistoryMatchItem): Match {
@@ -187,7 +189,8 @@ export function roundsOf(
     const unit = (u: ViewState['board'][number] | ViewState['bench'][number]) => ({
       name: u.n,
       av: u.av,
-      gear: u.eqn,
+      // eqn 只有名字，精锐的 ★ 记在 eq 里
+      gear: u.eqn.map((name, i) => (u.eq?.[i]?.endsWith('★') && !name.startsWith('精锐') ? '精锐' + name : name)),
       elite: !!u.star,
     });
     return {
@@ -288,7 +291,7 @@ export function shopGroups(shop: MatchReview['rounds'][number]['shop']) {
 }
 
 /** Whole-team boss damage, or 0 when it cannot be measured. */
-function teamDamage(d: MatchReview['damage'][number], modeId: string | null) {
+export function teamDamage(d: MatchReview['damage'][number], modeId: string | null) {
   if (!modeId?.startsWith('mode_multi')) return 0;
   const all = (...sources: string[]) =>
     d.players.length === 4 && d.players.every((p) => sources.includes(p.source) && p.damage != null);

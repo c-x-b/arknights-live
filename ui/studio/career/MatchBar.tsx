@@ -3,7 +3,9 @@ import type { MatchReview } from '@engine/review';
 import { BanOpCard, bannedMembers, hasPagerShop3Access } from '@shared/BanPoolWidgets';
 import { resultText, roundSpans, type Match } from './model';
 import { Rail } from './Rail';
-import { avatarUrl, bondUrl, equipUrl, Icon, Strategy } from './Visuals';
+import { StrategyTitle } from './StrategyTitle';
+import { ViewTabs } from './ViewTabs';
+import { avatarUrl, bondUrl, equipUrl, Icon } from './Visuals';
 
 interface BarProps {
   /** 没有对局时是实时画面。 */
@@ -27,14 +29,10 @@ export function MatchBar({ match: m, review, board, dev, onReview, onBoard, guid
       </header>
     );
   const gaps = roundSpans(m.missing ?? []);
-  const [title, titleTip] = strategyTitle(m, review);
   const max = m.max || review?.rounds.at(-1)?.round || 0;
   return (
     <header class={'match-bar ' + m.result}>
-      <Strategy name={m.strategy} size={38} />
-      <h1 class="mb-title" title={titleTip}>
-        {title}
-      </h1>
+      <StrategyTitle match={m} review={review} />
       <div class="mb-result">
         <b>{m.interrupted ? '中断' : resultText[m.result]}</b>
         <span>R{max}</span>
@@ -68,34 +66,12 @@ export function MatchBar({ match: m, review, board, dev, onReview, onBoard, guid
                 制作攻略
               </button>
             )}
-            <nav class={'view-tabs' + (board ? ' at-board' : '')}>
-              <button type="button" aria-pressed={!board} class={board ? '' : 'active'} onClick={onReview}>
-                复盘分析
-              </button>
-              <button type="button" data-replay aria-pressed={board} class={board ? 'active' : ''} onClick={onBoard}>
-                棋盘回放
-              </button>
-            </nav>
+            <ViewTabs board={board} onReview={onReview} onBoard={onBoard} />
           </>
         )}
       </div>
     </header>
   );
-}
-
-/** 顶栏标题与悬停说明。「追随者们」每回合随机抽指令，标题只写策略名，悬停列出逐回合的指令。 */
-function strategyTitle(m: Match, review?: MatchReview): [string, string] {
-  const s = review?.strategy;
-  if (s?.initialBandId !== 'band_random' && m.official?.strategyId !== 'band_random') {
-    const text = s?.switched.length ? [...s.switched.map((x) => x.band), s.band].join(' → ') : m.strategy;
-    return [text, text];
-  }
-  const drawn = s?.roundCommands?.length
-    ? s.roundCommands
-    : (review?.rounds ?? [])
-        .map((r) => ({ round: r.round, id: r.preBattleState.command?.id, band: r.summary.commandBand, name: r.summary.commandName }))
-        .filter((c) => c.id !== 'aceffect_band_72' && (c.band || c.name));
-  return [m.strategy, drawn.length ? `${m.strategy}：${drawn.map((c) => `R${c.round} ${c.band || c.name}`).join(' → ')}` : m.strategy];
 }
 
 function BanButton({ review }: { review: MatchReview }) {

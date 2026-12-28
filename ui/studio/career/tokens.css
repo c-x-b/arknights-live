@@ -39,6 +39,10 @@
   --other:   #5d646e;
   --waste:   #ff7a45;
 
+  /* 滚动条：平时、鼠标放上去 */
+  --scroll:    rgba(255, 255, 255, 0.1);
+  --scroll-on: rgba(255, 255, 255, 0.26);
+
   --radius:    2px;
   --radius-sm: 1px;
   --chamfer:   10px;
@@ -49,5 +53,107 @@
 
   --ease: cubic-bezier(.2, .7, .2, 1);
   --dur:  180ms;
+}
+}
+
+/* 单局复盘的设计变量。名字不和上面重复，棋盘回放继承到了也不会变样。 */
+@scope (.career) to (.st-replay) {
+:scope {
+  /* 底色，从里到外一层比一层亮 */
+  --canvas:  #151515;
+  --panel:   #1e1e1e;
+  --card:    #2a2a2a;
+  --control: #323232;
+  --popup:   #3c3c3c;
+  /* 侧栏 */
+  --rail:        #191919;
+  --rail-hover:  #262626;
+  --rail-picked: #2d2c28;
+  --rail-paper:  #222222;
+
+  /* 同一个黄，按用途分明度：招牌、可操作、首领占比、层数曲线、层数来源、精锐框 */
+  --brand:      #f3c523;
+  --action:     #c6a010;
+  --action-ink: #111111;
+  --boss:       #d0b565;
+  --curve:      #e5b800;
+  --sources:    #ddb63b;
+  --elite:      #e5b800;
+
+  /* 文字四级 */
+  --t1: #ffffff;
+  --t2: #bcbec0;
+  --t3: #939698;
+  --t4: #848689;
+
+  /* 漏怪、兜怪、胜负：柱子用深色，图标和文字用亮色 */
+  --leak-fill:  #c13c3b;
+  --leak-icon:  #f0524f;
+  --leak-text:  #ff7f7b;
+  --cover-fill: #18808a;
+  --cover-icon: #2ec5d3;
+  --cover-text: #56d3df;
+  --ban:        #ec6a62;
+
+  /* 资金分类，按类别固定，不随名次变 */
+  --cash-1: #709bd2;
+  --cash-2: #c8a56c;
+  --cash-3: #8962c5;
+  --cash-4: #7ecaa6;
+  --cash-5: #bc6f53;
+  --cash-6: #6f757e;
+
+  /* 字号六级 */
+  --f1: 12px;
+  --f2: 14px;
+  --f3: 16px;
+  --f4: 20px;
+  --f5: 24px;
+  --f6: 32px;
+
+  /* 间距：标题到内容、同组条目、区块上下、两栏之间、页边、表格行高 */
+  --s-head: 8px;
+  --s-item: 8px;
+  --s-sec:  12px;
+  --s-col:  24px;
+  --s-pad:  24px;
+  --s-row:  40px;
+
+  /* 切角：大块、小块 */
+  --cut:   8px;
+  --cut-s: 4px;
+
+  /* 磨砂颗粒由 texture.ts 生成；网点画在侧栏和单局顶栏上 */
+  --grain: none;
+  --dots:  radial-gradient(circle, rgb(255 255 255 / .05) .9px, transparent 1.1px) 0 0 / 8px 8px;
+
+  --font-ui: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --num:     Bahnschrift, "DIN Alternate", var(--font-ui);
+
+  /* 侧栏宽度、开关宽度、顶栏高度；开合与转场的缓动 */
+  --rail-w:   276px;
+  --toggle-w: 46px;
+  --bar-h:    56px;
+  --glide:    cubic-bezier(.24, .73, .24, 1);
+  --wipe:     cubic-bezier(.3, .5, .15, 1);
+}
+
+/* 对局页沿用公共组件，把它们读取的变量换成上面这套；棋盘不在这几个元素里 */
+:is(.list-view, .list-toggle, .match-top, .match-stage > .main-panel) {
+  --bg:          var(--canvas);
+  --surface:     var(--panel);
+  --surface-2:   var(--card);
+  --surface-3:   var(--control);
+  --line:        #ffffff13;
+  --line-strong: #ffffff29;
+  --text:        var(--t2);
+  --text-2:      var(--t3);
+  --muted:       var(--t4);
+  --accent:      var(--action);
+  --leak:        var(--leak-icon);
+  --cover:       var(--cover-icon);
+  --font-cn:     var(--font-ui);
+  --num-font:    var(--num);
+  font-family:   var(--font-ui);
 }
 }
