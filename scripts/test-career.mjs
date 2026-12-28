@@ -2,8 +2,28 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { examples } from '../ui/studio/career/demo.ts';
+import { advanceWave } from '../ui/studio/career/water-wave.ts';
 import { withOfficial, localMatch, localHighlights, layerValue, matchesQuery, rate, roundsOf, damageText, roundDamage, shopGroups, roundSpans, blankReason, resolveSklandStrategy, teamDamage } from '../ui/studio/career/model.ts';
 import { cashOf, fightsOf, layeredBonds, lifeOf, sourcesOf, strategySteps, teamOf } from '../ui/studio/career/review-model.ts';
+
+// 每次换局都会重新开始 1.1 秒的加速。连续换局时，长帧和交替帧都不能激起锯齿。
+for (const frames of [[1000 / 60], [1000 / 30], [34], [8, 16, 33, 34, 17], [1000 / 120, 1000 / 60]]) {
+  const wave = { y: Array(31).fill(0), v: Array(31).fill(0), seed: 1.7, remainder: 0 };
+  let clock = 0, peak = 0, slope = 0;
+  for (let ms = 0, i = 0; ms < 7500; i++) {
+    const frame = frames[i % frames.length];
+    const dt = frame / 1000 * (ms < 3500 ? 1.85 : 1);
+    clock += dt * 2.6;
+    advanceWave(wave, dt, clock, ms < 3300 ? 6 * Math.sin(ms / 110) : 0);
+    peak = Math.max(peak, ...wave.y.map(Math.abs));
+    for (let j = 1; j < wave.y.length; j++) slope = Math.max(slope, Math.abs(wave.y[j] - wave.y[j - 1]));
+    ms += frame;
+  }
+  assert.ok(slope < 4, `帧间隔 ${frames} ms，水面出现锯齿，相邻采样点高度差 ${slope}px`);
+  assert.ok(peak > 0.5, '正常水波仍应可见');
+  assert.ok(wave.y.every(y => Math.abs(y) < 0.1), '停止搅动后弹簧应恢复平静');
+}
+console.log('PASS damage water stability during match changes');
 
 assert.equal(examples.length, 20);
 assert.ok(examples.every(m => !m.file && m.demo.length && m.id.startsWith('sample-')));

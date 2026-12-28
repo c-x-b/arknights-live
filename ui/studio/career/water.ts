@@ -1,6 +1,8 @@
 import { elapsed, type EntryPlan } from './entry';
-import { calm, loop } from './motion';
+import { loop } from './loop';
+import { calm } from './motion';
 import { clamp, mix, tint } from './palette';
+import { advanceWave, type Wave } from './water-wave';
 
 /** 弹簧间距、最高水位、流速、波幅、搅动上限 */
 const STEP = 3,
@@ -10,7 +12,7 @@ const STEP = 3,
   STIR = 1.6;
 
 type Box = [x0: number, y0: number, x1: number, y1: number];
-interface Tank {
+interface Tank extends Wave {
   box: HTMLElement;
   canvas: HTMLCanvasElement;
   g: CanvasRenderingContext2D;
@@ -19,15 +21,14 @@ interface Tank {
   w: number;
   h: number;
   ratio: number;
+  /** 右下角切掉的边长 */
+  cut: number;
   /** 在整页里的横坐标，波浪按它算，会从第一格一路传到最后一格 */
   left: number;
   level: number;
   rise: number;
-  y: number[];
-  v: number[];
   push: number;
   at: number;
-  seed: number;
   words: Box[];
   /** 文字变过，需要重新量位置 */
   stale: boolean;
@@ -54,12 +55,14 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
       t.h = t.box.clientHeight;
       t.ratio = window.devicePixelRatio || 1;
       t.left = t.box.getBoundingClientRect().left;
+      t.cut = parseFloat(getComputedStyle(t.box).getPropertyValue('--cut'));
       t.canvas.width = Math.round(t.w * t.ratio);
       t.canvas.height = Math.round(t.h * t.ratio);
       const n = Math.ceil(t.w / STEP) + 1;
       if (t.y.length !== n) {
         t.y = Array(n).fill(0);
         t.v = Array(n).fill(0);
+        t.remainder = 0;
       }
       t.stale = true;
       // 改尺寸会清空画布，同一帧里补画，不会闪。
@@ -77,30 +80,40 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
   });
   text.observe(row, { subtree: true, childList: true, characterData: true });
 
-  const run = loop(row, (dt, now) => {
+  const run = loop(row, (dt, now, flow) => {
     const { water, flood } = plan(),
       past = elapsed(plan());
     const still = calm();
     if (!still && past < water) return true;
     // 换对局时水涨得快一些，和其他数据一起到位。
     dt *= past < 1100 ? flood : 1;
-    clock += dt * SPEED;
+    clock += dt * SPEED * flow;
     const measure = now - measured > 150;
     if (measure) measured = now;
+    let quiet = past >= 1100;
     for (const t of tanks.values()) {
       if (!t.w) continue;
       if (t.stale && (measure || still)) locate(t);
       if (still) {
         t.level = goal(t);
-        t.rise = 0;
-        t.y.fill(0);
+        resetMotion(t);
       } else move(t, dt);
       draw(t);
+      quiet &&= settled(t);
     }
-    return !still && tanks.size > 0;
+    return !still && tanks.size > 0 && (quiet ? 'rest' : true);
   });
 
   const goal = (t: Tank) => (t.fill ? Math.max(3, t.fill * FULL * t.h) : 0);
+
+  /** 水位到位、也没人搅动，只剩固定的微波 */
+  const settled = (t: Tank) => t.level === goal(t) && !t.rise && !t.push && t.y.every((y, i) => Math.abs(y) < 0.2 && Math.abs(t.v[i]) < 6);
+
+  function resetMotion(t: Tank) {
+    t.rise = t.push = t.remainder = 0;
+    t.y.fill(0);
+    t.v.fill(0);
+  }
 
   function move(t: Tank, dt: number) {
     const n = t.y.length,
@@ -121,21 +134,7 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
       }
       t.push = 0;
     }
-    const q = (dt * 1.7) / 4;
-    for (let pass = 0; pass < 4; pass++) {
-      let mean = 0;
-      for (let i = 0; i < n; i++) {
-        const a = t.y[Math.max(0, i - 1)],
-          b = t.y[Math.min(n - 1, i + 1)];
-        t.v[i] += (1500 * (a + b - 2 * t.y[i]) - 26 * t.y[i] - 2.6 * t.v[i]) * q + slosh * Math.sin((i / n) * 7 + t.seed + clock * 3) * q * 26;
-      }
-      for (let i = 0; i < n; i++) {
-        t.y[i] = clamp(t.y[i] + t.v[i] * q, -16, 16);
-        mean += t.y[i];
-      }
-      mean /= n;
-      for (let i = 0; i < n; i++) t.y[i] -= mean;
-    }
+    advanceWave(t, dt, clock, slosh);
   }
 
   function draw(t: Tank) {
@@ -201,6 +200,16 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
     g.strokeStyle = crest(t, y, 0.92, 78);
     g.lineWidth = 1.3;
     g.stroke();
+    // 切角自己擦掉。交给 clip-path 的话，水面每动一帧，浏览器都要为每张卡片单独合成一层。
+    // 卡片边缘常落在半个像素上，往外多擦 2 像素，不留痕迹。
+    g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = '#000';
+    g.beginPath();
+    g.moveTo(w + 2, h - t.cut - 2);
+    g.lineTo(w + 2, h + 2);
+    g.lineTo(w - t.cut - 2, h + 2);
+    g.fill();
+    g.globalCompositeOperation = 'source-over';
   }
 
   /** 亮线从文字背后经过时变暗，免得把字划掉。 */
@@ -253,6 +262,7 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
       const near = Math.exp(-(((y - (t.h - t.level)) / 18) ** 2));
       t.at = x;
       t.push = clamp(t.push + (Math.abs(x - last.x) * 0.4 - (y - last.y)) * near, -5, 5);
+      run.wake();
     }
     last = { t, x, y };
   };
@@ -272,7 +282,7 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
         let t = tanks.get(box);
         if (!t) {
           const canvas = box.querySelector('canvas')!;
-          t = { box, canvas, g: canvas.getContext('2d')!, fill: 0, w: 0, h: 0, ratio: 1, left: 0, level: 0, rise: 0, y: [], v: [], push: 0, at: 0, seed: tanks.size * 1.7, words: [], stale: true };
+          t = { box, canvas, g: canvas.getContext('2d')!, fill: 0, w: 0, h: 0, ratio: 1, cut: 0, left: 0, level: 0, rise: 0, y: [], v: [], remainder: 0, push: 0, at: 0, seed: tanks.size * 1.7, words: [], stale: true };
           tanks.set(box, t);
           size.observe(box);
         }
@@ -282,9 +292,8 @@ export function createWater(row: HTMLElement, plan: () => EntryPlan): Water {
     },
     refill() {
       for (const t of tanks.values()) {
-        t.level = t.rise = 0;
-        t.y.fill(0);
-        t.v.fill(0);
+        t.level = 0;
+        resetMotion(t);
       }
       run.wake();
     },

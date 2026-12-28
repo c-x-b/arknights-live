@@ -122,6 +122,8 @@ jobs:
             scripts/test-combat.js \
             scripts/test-ban-pool.js \
             scripts/test-review.js \
+            scripts/test-review-loader.mjs \
+            scripts/test-canvas-loop.mjs \
             scripts/test-versions.js \
             scripts/test-team-board.js \
             scripts/test-covenants.js \

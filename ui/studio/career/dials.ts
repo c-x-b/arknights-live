@@ -1,5 +1,6 @@
 import { elapsed, type EntryPlan } from './entry';
-import { calm, loop } from './motion';
+import { loop } from './loop';
+import { calm } from './motion';
 import { clamp, mix, smooth, tint, white } from './palette';
 
 const TAU = Math.PI * 2,
@@ -164,7 +165,7 @@ export function createDials(host: HTMLElement, plan: () => EntryPlan): Dials {
     }
   }
 
-  const run = loop(host, (dt) => {
+  const run = loop(host, (dt, _now, flow) => {
     if (calm()) {
       pos = current;
       speed = 0;
@@ -192,10 +193,12 @@ export function createDials(host: HTMLElement, plan: () => EntryPlan): Dials {
       ping = 0;
     }
     ping = Math.min(1, ping + dt / 0.55);
-    sway = (sway + dt * SPEED * 3.2 * (0.15 + 0.85 * WAVE ** 1.5)) % TAU;
+    sway = (sway + dt * flow * SPEED * 3.2 * (0.15 + 0.85 * WAVE ** 1.5)) % TAU;
     if (grow < 1) grow = clamp((elapsed(plan()) - plan().dial) / plan().ring, 0, 1);
     draw();
-    return items.length > 0;
+    if (!items.length) return false;
+    const settled = pos === current && !speed && ping === 1 && grow === 1 && items.every((it) => it.warm === 0 || it.warm === 1);
+    return settled ? 'rest' : true;
   });
 
   const size = new ResizeObserver(() => {

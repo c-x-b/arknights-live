@@ -1,4 +1,5 @@
-import { calm, loop } from './motion';
+import { loop } from './loop';
+import { calm } from './motion';
 import { clamp, mix, smooth } from './palette';
 
 /** 悬停过渡的秒数；离开流带边缘多少像素以内仍算在这一束上 */

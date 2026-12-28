@@ -41,7 +41,9 @@
   /* 标题线接到右侧分区的边上 */
   .stage:not(.is-plain) .squad .sec-head::after { margin-right: calc(-.5 * var(--col-gap)); }
   .ops { flex: 1; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: min(var(--s-item), 1.2cqw); margin-top: var(--s-head); }
-  .op { position: relative; display: flex; flex-direction: column; min-width: 0; font-family: var(--num); filter: drop-shadow(0 2px 2px #0002); }
+  .op { position: relative; display: flex; flex-direction: column; min-width: 0; font-family: var(--num); --drop: 0 2px 2px #0002; }
+  /* 投影和切角都放在静止的底板上：包住水面的话，水每动一帧，八张卡片就要各自多合成两层 */
+  .op::before { content: ''; position: absolute; inset: 0 0 auto; aspect-ratio: 1; box-shadow: var(--drop); }
   .op .gi { width: 100%; height: 100%; }
   .op .gi-fallback { font-size: 22px; }
   .op-face { position: relative; aspect-ratio: 1; overflow: hidden; background: var(--card); clip-path: polygon(var(--cut) 0, 100% 0, 100% 100%, 0 100%, 0 var(--cut)); }
@@ -51,7 +53,7 @@
   .op.is-elite .op-face::after { --w: 2px; background: var(--elite); }
   .op-star { --s: clamp(14px, 1.6cqw, 20px); position: absolute; z-index: 1; top: 0; right: 0; display: grid; place-items: center; width: var(--s); height: var(--s); font-size: calc(var(--s) * .68); line-height: 1; color: var(--action-ink); background: var(--elite); clip-path: polygon(0 0, 100% 0, 100% 100%, var(--cut-s) 100%, 0 calc(100% - var(--cut-s))); }
   .op-gear { display: flex; justify-content: center; gap: 4px; margin: 4px 0; }
-  .op-gear > span { position: relative; flex: 0 1 clamp(24px, 2.7cqw, 36px); box-sizing: border-box; min-width: 0; aspect-ratio: 1; padding: 1px; background: var(--card); }
+  .op-gear > span { position: relative; flex: 0 1 clamp(24px, 2.7cqw, 36px); box-sizing: border-box; min-width: 0; aspect-ratio: 1; padding: 1px; background: var(--card); box-shadow: var(--drop); }
   .op-gear > .none { background: color-mix(in srgb, var(--card) 57%, var(--panel)); }
   .op-gear > .is-elite::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--elite); pointer-events: none; }
   .op-gear .gi-img { object-fit: contain; }
@@ -60,7 +62,8 @@
   .op-gear > span > .gi.was { box-sizing: border-box; padding: 1px; }
 
   /* 水面画在数据区里，见 water.ts；最高的干员接近满格 */
-  .op-data { flex: 1; display: flex; flex-direction: column; justify-content: center; position: relative; isolation: isolate; overflow: hidden; padding: 8px 0; text-align: center; text-shadow: 0 1px 3px #0009; background: var(--card); clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%); }
+  .op-data { flex: 1; display: flex; flex-direction: column; justify-content: center; position: relative; isolation: isolate; overflow: clip; overflow-clip-margin: 5px; padding: 8px 0; text-align: center; text-shadow: 0 1px 3px #0009; }
+  .op-data::before { --at: calc(var(--cut) * .7071); content: ''; position: absolute; z-index: -2; inset: 0; background: linear-gradient(315deg, transparent calc(var(--at) - .35px), var(--card) calc(var(--at) + .35px)); filter: drop-shadow(var(--drop)); }
   .op-data .water { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .op-name { overflow: hidden; font-family: var(--font-ui); font-size: var(--f2); font-weight: 600; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; }
   .op-name small { font-family: var(--num); color: var(--t3); }

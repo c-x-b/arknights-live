@@ -51,57 +51,6 @@ export function useFor<T>(match: string, start: T): [T, (value: T) => void] {
   ];
 }
 
-export interface Loop {
-  /** 有东西要动时叫醒；已经在跑就不用管 */
-  wake(): void;
-  stop(): void;
-}
-/**
- * 画布的动画循环。step 返回 false 就停下，等下一次 wake。
- * 滚出屏幕、切到棋盘或窗口在后台时自动停，回来再接着走。
- */
-export function loop(host: Element, step: (dt: number, now: number) => boolean): Loop {
-  let frame = 0,
-    last = 0,
-    seen = false,
-    owed = false;
-  const tick = (now: number) => {
-    frame = 0;
-    const dt = Math.min(0.034, Math.max(0, (now - last) / 1000)) || 0.016;
-    last = now;
-    if (step(dt, now)) wake();
-  };
-  const wake = () => {
-    if (frame) return;
-    owed = !seen || document.hidden;
-    if (!owed) frame = requestAnimationFrame(tick);
-  };
-  const resume = () => {
-    if (!owed) return;
-    last = performance.now();
-    wake();
-  };
-  const view = new IntersectionObserver((entries) => {
-    seen = entries[entries.length - 1].isIntersecting;
-    if (seen) resume();
-    else if (frame) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      owed = true;
-    }
-  });
-  view.observe(host);
-  document.addEventListener('visibilitychange', resume);
-  return {
-    wake,
-    stop() {
-      cancelAnimationFrame(frame);
-      view.disconnect();
-      document.removeEventListener('visibilitychange', resume);
-    },
-  };
-}
-
 /** 元素的宽高，随窗口变化。 */
 export function useSize<T extends HTMLElement>() {
   const host = useRef<T>(null);
