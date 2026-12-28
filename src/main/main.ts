@@ -77,6 +77,8 @@ const isAutomatedShot = process.argv.includes('--shot');
 if (isAutomatedShot || process.env.AK_DISABLE_GPU === '1') {
   app.disableHardwareAcceleration();
 }
+// 截图窗口不显示，动画不会往前走，转场会停在半路。关掉动画，直接显示结果。
+if (isAutomatedShot) app.commandLine.appendSwitch('force-prefers-reduced-motion');
 const gotSingleInstanceLock =
   isAutomatedShot || typeof app.requestSingleInstanceLock !== 'function'
     ? true

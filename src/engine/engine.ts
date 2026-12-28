@@ -616,6 +616,15 @@ export interface Step {
   state: ViewState;
 }
 
+type BondSnapshot = { at: number; rows: Map<number, BondState> };
+
+/** 同一帧内的规则只需判断之前是否产生过步骤、是否已经结算。 */
+interface StepSink {
+  length: number;
+  hasResult: boolean;
+  push(step: Step): void;
+}
+
 export interface RoundMark {
   id: string;
   round: number;
@@ -771,7 +780,20 @@ const emptyState = (): ViewState => ({
   banPool: null,
 });
 
+const byName = new Intl.Collator('zh');
+type UnitIcon = { c: number; av: string; lv: number; standInFor?: string };
+
+/** 由其余状态汇总而来、不参与后续推算的几块画面。 */
+type DerivedView = 'covenants' | 'players' | 'predictedLayers' | 'covenantAttribution';
+
 export class LiveEngine {
+  private staleViews: Set<DerivedView> | null = null;
+  private readonly buildView: { [K in DerivedView]: () => ViewState[K] } = {
+    covenants: () => this.computeCovenants(this.state.board, this.state.bench, this.bondSnapshot, true),
+    players: () => this.buildPlayers(),
+    predictedLayers: () => this.predictLayers(),
+    covenantAttribution: () => this.attributor.snapshot(),
+  };
   private damageTracker: DamageTracker;
   private assistTracker: AssistTracker;
   private attributor: CovenantAttributor;
@@ -835,13 +857,25 @@ export class LiveEngine {
   private pendingResult: { round: number; kills: number; leaks: number; hpBefore: number | null; at: number } | null = null;
   private lastStepAt = 0;
   private bondIdentifiers: ReadonlySet<number>;
-  private bondSnapshot: { at: number; rows: Map<number, BondState> } | null = null;
+  private bondSnapshot: BondSnapshot | null = null;
   private teammates = new Map<number, PlayerBoardView>();
   private playerProfiles = new Map<number, PlayerProfileView>();
   private inferredBandBySeat = new Map<number, string>();
   private playerLoadouts = new Map<number, ChessOperatorLoadout[]>();
   private playerLoadoutByKey = new Map<number, Map<string, ChessOperatorLoadout>>();
-  private teammateBonds = new Map<number, { at: number; rows: Map<number, BondState> }>();
+  private teammateBonds = new Map<number, BondSnapshot>();
+  // 阵容和盟约同步时分别替换 mate 和 snapshot。仅血量、商店等级等变化时可复用队友盟约。
+  private teammateCovenants = new WeakMap<PlayerBoardView, {
+    data: ChessData;
+    snapshot: BondSnapshot | null;
+    value: CovenantView[];
+  }>();
+  private identities: {
+    data: ChessData | null;
+    plain: Map<number, ResolvedUnitIdentity>;
+    byLoadout: WeakMap<ChessOperatorLoadout, Map<number, ResolvedUnitIdentity>>;
+  } = { data: null, plain: new Map(), byLoadout: new WeakMap() };
+  private icons = new WeakMap<ResolvedUnitIdentity, UnitIcon>();
   private teammateUnits = new Map<number, UnitPos[]>();
   private teammateRosters = new Map<number, { chars: RosterChar[]; items: RosterItem[] }>();
   private seatBounties = new Map<number, Array<{ id: string; startRound: number; untilRound: number }>>();
@@ -1181,12 +1215,71 @@ export class LiveEngine {
     };
   }
 
+  /**
+   * 复盘一次推完几千帧，每回合只取一两次整份画面。调用后，盟约、队伍看板、层数预测和归因汇总只记下需要更新，
+   * 读到时才按当时的阵容生成。实时画面每次更新都要显示，不使用。
+   */
+  deferViews(): void {
+    const { state } = this;
+    const stale = (this.staleViews = new Set<DerivedView>());
+    const defer = <K extends DerivedView>(key: K) => {
+      let value = state[key];
+      Object.defineProperty(state, key, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          if (stale.delete(key)) value = this.buildView[key]();
+          return value;
+        },
+        set: (next: ViewState[K]) => {
+          stale.delete(key);
+          value = next;
+        },
+      });
+    };
+    defer('covenants');
+    defer('players');
+    defer('predictedLayers');
+    defer('covenantAttribution');
+  }
+
+  private refreshView<K extends DerivedView>(key: K): void {
+    if (this.staleViews) this.staleViews.add(key);
+    else this.state[key] = this.buildView[key]();
+  }
+
+  /** 自己的操作会先改资金、等级或备战席，看板和预测要等回执才跟着变。改动前调用，把待算的部分按眼下的状态定下来。 */
+  private settleViews(...keys: DerivedView[]): void {
+    if (this.staleViews) for (const key of keys) if (this.staleViews.has(key)) void this.state[key];
+  }
+
+  /** 是否已有队伍看板。待更新时按会列出的座位判断，不为了看长度而提前生成。 */
+  private get hasPlayers(): boolean {
+    if (!this.staleViews?.has('players')) return this.state.players.length > 0;
+    return this.teammates.size > 0 || (this.mySeat != null && this.layoutKnown);
+  }
+
   /** 喂一帧，返回这一帧产生的步骤（可能 0 个）。 */
   push(frame: Frame): Step[] {
-    const out: Step[] = [];
+    return this.pushProjected(frame, (step) => ({ ...step, state: cloneViewState(step.state) }));
+  }
+
+  /** 在每个事件发生时立即提取所需字段。state 是借用的实时视图，不能把可变引用带出回调。 */
+  pushProjected<T>(frame: Frame, project: (step: Step) => T): T[] {
+    const steps: T[] = [];
+    const out: StepSink = {
+      length: 0,
+      hasResult: false,
+      push(step) {
+        steps.push(project(step));
+        this.length++;
+        if (step.kind === 'result') this.hasResult = true;
+      },
+    };
     this.maybeSelectVersion(frame);
     if (this.optimisticUntil && frame.t > this.optimisticUntil) {
       this.optimisticUntil = 0;
+      this.settleViews('covenants', 'players', 'predictedLayers');
       this.state.bench = this.state.bench.filter((u) => u.id >= 0);
       this.state.beq = this.state.beq.filter((u) => u.id >= 0);
       this.state.board = this.state.board.filter((u) => u.id >= 0);
@@ -1232,7 +1325,7 @@ export class LiveEngine {
       else if (msg === 337 && this.state.phase === 'battle') this.leaks += 1;
       else if (msg === 339) {
         if (this.attributor.onBattle339(frame.data, frame.t)) {
-          this.state.covenantAttribution = this.attributor.snapshot();
+          this.refreshView('covenantAttribution');
         }
       }
       else if (msg === 311) this.onResult(frame, out);
@@ -1242,24 +1335,24 @@ export class LiveEngine {
       else if (msg === 341) this.onCombat(frame, out);
     }
     // 等待可超过 90 秒；录包中断时保留未结算，不能把超时或一次扣血当成协防结束。
-    return out;
+    return steps;
   }
 
   // ---------- 服务器下发 ----------
 
-  private onCombat(frame: Frame, out: Step[]): void {
+  private onCombat(frame: Frame, out: StepSink): void {
     const down=frame.dir==='s2c', packet=parseCombatPacket(frame.data,down);
     if(!packet) return;
     this.applyCombatPackets([packet], down, frame.t, out);
   }
 
-  private onCombatBatch(frame: Frame, out: Step[]): void {
+  private onCombatBatch(frame: Frame, out: StepSink): void {
     const packets = parseCombatBatch(frame.data);
     if (!packets?.length) return;
     this.applyCombatPackets(packets, true, frame.t, out);
   }
 
-  private applyCombatPackets(packets: CombatPacket[], down: boolean, at: number, out: Step[]): void {
+  private applyCombatPackets(packets: CombatPacket[], down: boolean, at: number, out: StepSink): void {
     // 新回合休整/结算后的尾包仍属于上一场；只有明确的下一场开战才更新归属。
     const round=this.combatRound;
     if(round===null) return;
@@ -1280,14 +1373,16 @@ export class LiveEngine {
         }
       } else if (this.mySeat != null && round === this.state.round && this.state.phase === 'battle') {
         for (const action of packet.actions) {
-          if (action.op === 12 && this.attributor.onBossLayers(round, this.mySeat, action.params)) layersChanged = true;
+          if (action.op !== 12) continue;
+          this.settleViews('covenants', 'players');
+          if (this.attributor.onBossLayers(round, this.mySeat, action.params)) layersChanged = true;
         }
       }
       if(this.damageTracker.apply(round,packet,down,at)) changed=true;
     }
     if (layersChanged) {
-      this.state.covenantAttribution = this.attributor.snapshot();
-      this.state.covenants = this.computeCovenants(this.state.board, this.state.bench, this.bondSnapshot, true);
+      this.refreshView('covenantAttribution');
+      this.refreshView('covenants');
     }
     if(changed && round===this.state.round && this.state.phase==='battle' && at-this.lastDamageLog>=10000) {
       this.lastDamageLog=at;
@@ -1295,7 +1390,7 @@ export class LiveEngine {
     }
   }
 
-  private onBossMilestone(frame: Frame, out: Step[]): void {
+  private onBossMilestone(frame: Frame, out: StepSink): void {
     const milestone = parseBossMilestone(frame.data);
     if (!milestone) return;
     const round = this.combatRound
@@ -1313,7 +1408,7 @@ export class LiveEngine {
     }
   }
 
-  private emitDamage(out:Step[],at:number,finished:boolean):void {
+  private emitDamage(out: StepSink,at:number,finished:boolean):void {
     const row=this.state.damage.find(r=>r.round===this.state.round);
     if(!row || (finished && row.endedAt!==null))return;
     if(finished)row.endedAt=at;
@@ -1369,7 +1464,7 @@ export class LiveEngine {
   }
 
   /** 房间服 802 号包：赛前识别本局 Ban 位（含单人模式左/右两组预览）并切入 `prematch` 阶段。 */
-  private onRoomSync(frame: Frame, out: Step[]): void {
+  private onRoomSync(frame: Frame, out: StepSink): void {
     const parsed = parseRoomBanPool(frame.data);
     if (!parsed || !parsed.sets.length) return;
     const options: BanPoolOptionView[] = parsed.sets.map((s) => ({
@@ -1406,7 +1501,7 @@ export class LiveEngine {
   }
 
   /** 300 号包：补「自选编队槽位 → 干员」的映射、4 人玩家档案、本局模式/地图、双 Boss 预告、3 种随机出怪类型与 Ban 位；重连时同步恢复内嵌的 302 当前回合状态。 */
-  private onChessTable(frame: Frame, out: Step[]): void {
+  private onChessTable(frame: Frame, out: StepSink): void {
     const header = parseChessHeader(frame.data);
     // 重连会重发棋子表，但不一定重发开局出怪计划。仅同一局保留计划和已观测的回合数据。
     const sameMatch = Boolean(header?.seed) && header!.seed === this.matchSeed
@@ -1687,7 +1782,7 @@ export class LiveEngine {
    * c2s 303：开局 R1 加载期客户端上报的全 15 回合出怪计划。
    * 不修改 enemyPool 已出现计数（仍按已抵达回合推进），独立存于 state.wavePlan 供提前预览。
    */
-  private onSpawnPlan(frame: Frame, out: Step[]): void {
+  private onSpawnPlan(frame: Frame, out: StepSink): void {
     const entries = parseSpawnPlan(frame.data);
     if (!entries?.length) return;
     const byRound = new Map<number, WaveEntry[]>();
@@ -1742,7 +1837,7 @@ export class LiveEngine {
    */
   private applyWave(
     entries: Array<WaveEntry & { group?: number }>,
-    out: Step[],
+    out: StepSink,
     at: number,
     round: number,
     scope?: 'team',
@@ -1814,14 +1909,14 @@ export class LiveEngine {
    *
    * 候选列表（`skill_change_1` 三选一 / `skill_change_2` 二选一）与当前指令由 `parseCommandBlock` 分离。
    */
-  private applyCommands(block: CommandBlock, out: Step[], at: number): void {
+  private applyCommands(block: CommandBlock, out: StepSink, at: number): void {
     if (!block.current && !block.choices.length) return;
     const prevId = this.state.command?.id ?? null;
     const current = block.current ? this.commandView(block.current) : this.state.command;
     const choices = block.choices.map((t) => this.commandView(t, false));
     this.state.commandChoices = choices.length >= 2 ? choices : null;
     if (block.current) this.state.command = current;
-    if (this.state.players.length) this.syncPlayers();
+    if (this.hasPlayers) this.syncPlayers();
     const sig = `${current?.id ?? ''}|${current?.cost ?? 0}|${choices.map((c) => c.id).join(',')}`;
     if (sig === this.commandSig) return;
     this.commandSig = sig;
@@ -1845,7 +1940,7 @@ export class LiveEngine {
   }
 
   /** 指令三选一的点选：c2s 333 = 1 字节序号（0 起） */
-  private onCommandPick(frame: Frame, out: Step[]): void {
+  private onCommandPick(frame: Frame, out: StepSink): void {
     const idx = frame.data.length ? frame.data[0] : -1;
     const choices = this.state.commandChoices;
     if (!choices || idx < 0 || idx >= choices.length) return;
@@ -1864,7 +1959,7 @@ export class LiveEngine {
    * 效果就是「让调度中心那件装备换一件」）。这一局换成了【专享情报】（3 金、特殊刷新），
    * 同一个消息号干的是完全不一样的事，所以标题只写「使用指令」，具体效果看指令名。
    */
-  private onUseCommand(frame: Frame, out: Step[]): void {
+  private onUseCommand(frame: Frame, out: StepSink): void {
     const cmd = this.state.command;
     // 拖拽指向某干员的主动策略（强制休整/条文修正/御守之力/东之极道）为 11 字节，末尾 u32 为目标干员 entityId
     const targetEntityId =
@@ -1887,7 +1982,7 @@ export class LiveEngine {
   }
 
   /** 决策：332 = [座位][选了第几项][0…]；候选池顺序见 parseDecisionPool 的注释 */
-  private onDecisionPick(frame: Frame, out: Step[]): void {
+  private onDecisionPick(frame: Frame, out: StepSink): void {
     const p = frame.data;
     if (p.length < 2) return;
     const seat = p[0];
@@ -1963,7 +2058,7 @@ export class LiveEngine {
     };
   }
 
-  private onTeamSync(frame: Frame, out: Step[]): void {
+  private onTeamSync(frame: Frame, out: StepSink): void {
     const structBefore = structSig(this.state);
     const signal = parseGamePhase(frame.data);
     const players = parseTeamBondTables(frame.data, this.bondIdentifiers)
@@ -2073,10 +2168,10 @@ export class LiveEngine {
           prevRoster: prevRosterSnap,
           nextRoster: nextRosterSnap,
         });
-        this.state.covenantAttribution = this.attributor.snapshot();
+        this.refreshView('covenantAttribution');
       } else if (isNewRound) {
         this.attributor.onRoundStart(round);
-        this.state.covenantAttribution = this.attributor.snapshot();
+        this.refreshView('covenantAttribution');
       }
       if (nextRosterSnap) this.lastServerRoster = nextRosterSnap;
     }
@@ -2242,7 +2337,7 @@ export class LiveEngine {
     }
   }
 
-  private onSnapshot(frame: Frame, out: Step[]): void {
+  private onSnapshot(frame: Frame, out: StepSink): void {
     const p = frame.data;
     if (p.length < 14) return;
     const seat = p[0];
@@ -2296,7 +2391,6 @@ export class LiveEngine {
       return;
     }
     this.state.viewingSeat = null;
-    const before = viewSig(this.state);
     const structBefore = structSig(this.state);
     const round = p[3];
     if (!round || round > 30) return;
@@ -2330,10 +2424,10 @@ export class LiveEngine {
         prevRoster: this.lastServerRoster,
         nextRoster: nextRoster306,
       });
-      this.state.covenantAttribution = this.attributor.snapshot();
+      this.refreshView('covenantAttribution');
     } else if (isNewRound) {
       this.attributor.onRoundStart(round);
-      this.state.covenantAttribution = this.attributor.snapshot();
+      this.refreshView('covenantAttribution');
     }
     if (nextRoster306) this.lastServerRoster = nextRoster306;
     this.applyBondTable(bond306, frame.t);
@@ -2358,7 +2452,7 @@ export class LiveEngine {
     }
   }
 
-  private onReceipt(frame: Frame, out: Step[]): void {
+  private onReceipt(frame: Frame, out: StepSink): void {
     const p = frame.data;
     if (p.length < 20) return;
     if (this.mySeat == null && p[7] >= 1 && p[7] <= 4 && p[8] === 0 && p[9] <= 50) {
@@ -2369,7 +2463,6 @@ export class LiveEngine {
     if (this.state.round === 0 && p[7] >= 1 && p[7] <= 4 && p[8] === 0 && p[9] <= 50 && p[10] >= 1 && p[10] <= 30) {
       this.beginRound(p[10], frame.t, p[9], out);
     }
-    const before = viewSig(this.state);
     const structBefore = structSig(this.state);
     const contents = parsePlayerContents(p, 19, this.data.charIds, this.data.itemIds);
     const roster = contents?.roster ?? parseRoster(p, this.data.charIds, this.data.itemIds);
@@ -2399,7 +2492,7 @@ export class LiveEngine {
           prevRoster: this.lastServerRoster,
           nextRoster: nextRoster354,
         });
-        this.state.covenantAttribution = this.attributor.snapshot();
+        this.refreshView('covenantAttribution');
       }
       if (nextRoster354) this.lastServerRoster = nextRoster354;
     }
@@ -2423,7 +2516,7 @@ export class LiveEngine {
   }
 
   /** 379 含四名玩家的上阵干员（含装备）与全量盟约表；更新全部 4 个座位的看板阵容/盟约，并仅在确认本机座位时更新本机盟约。 */
-  private onBattleSnapshot(frame: Frame, out: Step[]): void {
+  private onBattleSnapshot(frame: Frame, out: StepSink): void {
     const snaps = parseBattlePlayerSnapshots(frame.data, this.bondIdentifiers);
     if (!snaps.length) return;
     let changed = false;
@@ -2443,7 +2536,7 @@ export class LiveEngine {
           prevRoster: this.lastServerRoster,
           nextRoster: this.lastServerRoster,
         });
-        this.state.covenantAttribution = this.attributor.snapshot();
+        this.refreshView('covenantAttribution');
         this.applyBondTable(snap.table, frame.t);
         if (covenantSig(this.state) !== before) {
           this.emit(out, frame.t, 'sync', '盟约同步', '盟约层数与激活状态已更新');
@@ -2453,7 +2546,7 @@ export class LiveEngine {
         changed = true;
       }
     }
-    if (changed || this.state.players.length) this.syncPlayers();
+    if (changed || this.hasPlayers) this.syncPlayers();
   }
 
   /** 328：布局回执（含最新站位与盟约增量）；本机与观战队友均可即时刷新激活态，避免拖棋后盟约滞后到下次商店/开战包。 */
@@ -2475,7 +2568,7 @@ export class LiveEngine {
         this.refreshCovenants();
         changed = true;
       }
-      if (changed && this.state.players.length) this.syncPlayers();
+      if (changed && this.hasPlayers) this.syncPlayers();
       return;
     }
     if (this.mySeat === null || seat !== this.mySeat) {
@@ -2508,7 +2601,7 @@ export class LiveEngine {
         );
         changed = true;
       }
-      if (changed && this.state.players.length) this.syncPlayers();
+      if (changed && this.hasPlayers) this.syncPlayers();
     }
   }
 
@@ -2516,10 +2609,10 @@ export class LiveEngine {
     if (!table) return;
     this.bondSnapshot = { at, rows: new Map(table.rows.map((row) => [row.identifier, row])) };
     this.refreshCovenants();
-    if (this.state.players.length) this.syncPlayers();
+    if (this.hasPlayers) this.syncPlayers();
   }
 
-  private onHp(frame: Frame, out: Step[]): void {
+  private onHp(frame: Frame, out: StepSink): void {
     let teammateChanged = false;
     for (const rec of parsePlayerState(frame.data)) {
       // 开局加载阶段（R0/R1 且 state <= 1）服务器会短暂下发 hp=0，不视为阵亡或覆盖已有血量。
@@ -2540,7 +2633,7 @@ export class LiveEngine {
           loseStreak: rec.loseStreak,
           level: rec.level,
         });
-        if (this.state.players.length) teammateChanged = true;
+        if (this.hasPlayers) teammateChanged = true;
       }
       const mate = this.teammates.get(rec.seat);
       if (mate) {
@@ -2554,7 +2647,7 @@ export class LiveEngine {
         }
       }
       if (this.mySeat == null || rec.seat !== this.mySeat) continue;
-      if (this.state.hp !== rec.hp && this.state.players.length) teammateChanged = true;
+      if (this.state.hp !== rec.hp && this.hasPlayers) teammateChanged = true;
       this.state.hp = rec.hp; // 0 也是有效生命值。
       if (this.state.phase === 'prep' && (rec.state === 2 || rec.state === 3)) {
         const serverReady = rec.state === 3;
@@ -2578,7 +2671,7 @@ export class LiveEngine {
    * 协防结束（下一回合那条 302 之前）才扣生命。所以这里只挂起，等生命落定再出「作战结果」——
    * 否则掉血会晚一回合记账（这局 R4 掉 8 点被算到了 R5 头上）。
    */
-  private onResult(frame: Frame, out: Step[]): void {
+  private onResult(frame: Frame, out: StepSink): void {
     const round = frame.data[0];
     if (frame.data.length < 8 || round !== this.state.round || this.state.phase !== 'battle') return;
     this.setPhase('waiting', frame.t, out, '本场作战已完成，等待队友完成作战');
@@ -2596,11 +2689,11 @@ export class LiveEngine {
     this.state.battle = { kills: this.kills, leaks: this.leaks, loss: 0 };
   }
 
-  private setPhase(phase: GamePhase, at: number, out: Step[], detail = ''): void {
+  private setPhase(phase: GamePhase, at: number, out: StepSink, detail = ''): void {
     if (phase === this.state.phase) return;
     if (this.state.phase === 'battle' && (this.state.covenantAttribution?.liveBattleUnits || this.state.round >= 14)) {
       this.attributor.finishLiveUnits();
-      this.state.covenantAttribution = this.attributor.snapshot();
+      this.refreshView('covenantAttribution');
     }
     if (phase === 'result' || phase === 'prep') this.emitDamage(out,at,true);
     if (this.state.phase === 'battle' && (phase === 'waiting' || phase === 'assist')) this.captureOwnResult(at);
@@ -2630,7 +2723,7 @@ export class LiveEngine {
       this.state.assistance = null;
     }
     // settleResult 已经生成最终结果，不再重复播报一条同样的结算。
-    if (phase === 'result' && out.some(s => s.kind === 'result')) return;
+    if (phase === 'result' && out.hasResult) return;
     const assistance = phase === 'assist' ? this.state.assistance : null;
     this.emit(out, at, 'phase', `第 ${this.state.round} 回合 · ${phaseName(phase)}` +
       (assistance ? ` · 共 ${assistance.total} 只` : ''),
@@ -2655,7 +2748,7 @@ export class LiveEngine {
     this.assistTracker.onLeak(frame.data, frame.t);
   }
 
-  private onAssistSettlement(frame: Frame, out: Step[]): void {
+  private onAssistSettlement(frame: Frame, out: StepSink): void {
     const res = this.assistTracker.onSettlement(frame.data, frame.t);
     if (!res?.newlySettled) return;
     if (this.state.phase === 'assist' && (!this.state.assistance || this.state.assistance.round === res.view.round)) {
@@ -2664,7 +2757,7 @@ export class LiveEngine {
     this.emitAssistSettlement(out, frame.t, res.view);
   }
 
-  private emitAssistSettlement(out: Step[], at: number, a: AssistanceView): void {
+  private emitAssistSettlement(out: StepSink, at: number, a: AssistanceView): void {
     const defText = a.defenders
       .map((d) => `${assistRoleLabel(d.role)}座位 ${d.seat}${d.seat === this.mySeat ? '（我）' : ''}兜住 ${d.caught} 只`)
       .join(' · ');
@@ -2683,7 +2776,7 @@ export class LiveEngine {
     );
   }
 
-  private beginRound(round: number, at: number, hp: number | null, out: Step[]): void {
+  private beginRound(round: number, at: number, hp: number | null, out: StepSink): void {
     this.emitDamage(out,at,true);
     // 协防若因倒计时结束被服务端强截（未发 313），在跨回合前落账（此时 state.round 仍为上一回合）。
     const fin = this.assistTracker.finalize(at);
@@ -2720,12 +2813,12 @@ export class LiveEngine {
     this.refreshEnemyPool();
   }
 
-  private emitRoundStart(out: Step[], at: number, detail: string): void {
+  private emitRoundStart(out: StepSink, at: number, detail: string): void {
     this.emit(out, at, 'start', `第 ${this.state.round} 回合 · ${phaseName(this.state.phase)}`, detail);
   }
 
   /** 协防结束、生命落定后补出「作战结果」（掉血这时才算数） */
-  private settleResult(out: Step[], at: number, hpFinal: number | null): void {
+  private settleResult(out: StepSink, at: number, hpFinal: number | null): void {
     const pr = this.pendingResult;
     if (!pr) return;
     this.pendingResult = null;
@@ -2752,7 +2845,8 @@ export class LiveEngine {
     this.lastReadyReqVal = ready;
   }
 
-  private onBuy(frame: Frame, out: Step[]): void {
+  private onBuy(frame: Frame, out: StepSink): void {
+    this.settleViews('covenants', 'players', 'predictedLayers');
     const p = frame.data;
     if (p.length < 6) return;
     const seq = u32(p, 0);
@@ -2824,15 +2918,17 @@ export class LiveEngine {
     ].sort((a, b) => a.slot - b.slot);
   }
 
-  private onRefresh(frame: Frame, out: Step[]): void {
+  private onRefresh(frame: Frame, out: StepSink): void {
     this.attributor.onClientAction(315, frame.t);
+    this.settleViews('players');
     this.roundActionStats.refreshes += 1;
     this.roundActionStats.spent += 1;
     if (this.state.gold != null) this.state.gold = Math.max(0, this.state.gold - 1);
     this.emit(out, frame.t, 'refresh', '刷新商店', '-1 金');
   }
 
-  private onUpgrade(frame: Frame, out: Step[]): void {
+  private onUpgrade(frame: Frame, out: StepSink): void {
+    this.settleViews('players');
     const cost = this.state.price ?? INITIAL_PRICE[this.state.term ?? 1] ?? 0;
     if (this.state.gold != null) this.state.gold = Math.max(0, this.state.gold - cost);
     const next = (this.state.term ?? 1) + 1;
@@ -2841,7 +2937,7 @@ export class LiveEngine {
     this.emit(out, frame.t, 'upgrade', `升级终端 → ${next} 级`, `-${cost} 金`);
   }
 
-  private onSell(frame: Frame, out: Step[]): void {
+  private onSell(frame: Frame, out: StepSink): void {
     const e = u32(frame.data, 0);
     const soldUnit = [...(this.lastServerRoster?.board ?? []), ...(this.lastServerRoster?.bench ?? [])].find((u) => u.id === e);
     this.attributor.onClientAction(325, frame.t, { targetEntityId: e, soldUnit });
@@ -2854,13 +2950,14 @@ export class LiveEngine {
       this.recompute();
     }
     this.layout = this.layout.filter((u) => !(u.e === e && u.f !== 3));
+    this.settleViews('players');
     if (this.state.gold != null) this.state.gold += 1;
     this.emit(out, frame.t, 'sell', `卖出 ${name}`, '+1 金', undefined, {
       n: name, av: soldUnit?.av, chess: soldUnit?.chess, kind: soldUnit ? 'char' : undefined,
     });
   }
 
-  private onItemAction(frame: Frame, out: Step[]): void {
+  private onItemAction(frame: Frame, out: StepSink): void {
     const p = frame.data;
     if (p.length < 8) return;
     const unit = u32(p, 0);
@@ -2887,13 +2984,13 @@ export class LiveEngine {
       `${consume ? '使用' : '装上'} ${name}`, consume ? `效果：${effect?.desc ?? ''}` : `→ ${unitName}`);
   }
 
-  private onLock(frame: Frame, out: Step[]): void {
+  private onLock(frame: Frame, out: StepSink): void {
     const on = frame.data[0] === 1;
     for (const c of this.state.shop) c.lock = on;
     this.emit(out, frame.t, on ? 'lock' : 'unlock', on ? '锁定商店' : '取消锁定', '');
   }
 
-  private onLayout(frame: Frame, out: Step[]): void {
+  private onLayout(frame: Frame, out: StepSink): void {
     const units = parseLayout(frame.data);
     if (!units) return;
     const sig = units
@@ -2917,7 +3014,7 @@ export class LiveEngine {
 
   private round = 0;
 
-  private applyRoster(roster: Roster, out: Step[], at: number): void {
+  private applyRoster(roster: Roster, out: StepSink, at: number): void {
     const prev = this.roster;
     // 记录绑定（装备退回时的排队顺序）
     for (const c of roster.chars) {
@@ -2949,7 +3046,7 @@ export class LiveEngine {
     this.recompute();
   }
 
-  private applyShop(offers: Offer[], out: Step[], at: number, src: string): void {
+  private applyShop(offers: Offer[], out: StepSink, at: number, src: string): void {
     const allFree = offers.length === 3 && offers.every((o) => o.price === 0);
     if (allFree) {
       const key = offers.map((o) => o.chess).sort((a, b) => a - b).join(',');
@@ -3436,6 +3533,10 @@ export class LiveEngine {
       const myMeta = this.resolveStrategyMeta(this.state.command?.id, this.initialBandIdOf(this.mySeat));
       if (myMeta.maxHp != null) this.state.maxHp = myMeta.maxHp;
     }
+    this.refreshView('players');
+  }
+
+  private buildPlayers(): PlayerBoardView[] {
     const seats = new Set<number>(this.teammates.keys());
     if (this.mySeat != null && (this.layoutKnown || this.state.board.length || this.state.bench.length || seats.size)) {
       seats.add(this.mySeat);
@@ -3489,12 +3590,13 @@ export class LiveEngine {
         const mate = this.teammates.get(seat);
         if (!mate) continue;
         const meta = this.resolveStrategyMeta(mate.command?.id, this.initialBandIdOf(seat));
-        const bondSnap = this.teammateBonds.get(seat) ?? null;
-        const covenants = this.computeCovenants(
-          mate.lineup.length || mate.rosterSource === '379' ? mate.lineup : mate.board,
-          mate.bench,
-          bondSnap,
-        );
+        const snapshot = this.teammateBonds.get(seat) ?? null;
+        let cached = this.teammateCovenants.get(mate);
+        if (!cached || cached.snapshot !== snapshot || cached.data !== this.data) {
+          const board = mate.lineup.length || mate.rosterSource === '379' ? mate.lineup : mate.board;
+          cached = { data: this.data, snapshot, value: this.computeCovenants(board, mate.bench, snapshot) };
+          this.teammateCovenants.set(mate, cached);
+        }
         list.push({
           ...mate,
           profile,
@@ -3505,12 +3607,12 @@ export class LiveEngine {
           perfectWinStreak: live?.perfectWinStreak ?? mate.perfectWinStreak ?? 0,
           winStreak: live?.winStreak ?? mate.winStreak ?? 0,
           loseStreak: live?.loseStreak ?? mate.loseStreak ?? 0,
-          covenants,
+          covenants: cached.value,
           extraEnemies: this.buildExtraEnemiesView(seat, this.state.round),
         });
       }
     }
-    this.state.players = list;
+    return list;
   }
 
   /**
@@ -3526,7 +3628,7 @@ export class LiveEngine {
   private computeCovenants(
     board: ReadonlyArray<{ c: number; n: string; star: string }>,
     bench: ReadonlyArray<{ c: number; n: string }>,
-    snapshot: { at: number; rows: Map<number, BondState> } | null,
+    snapshot: BondSnapshot | null,
     own = false,
   ): CovenantView[] {
     // 按基础棋子键去重（而非显示名），避免两张不同棋子替补成同一预备干员时被误合并成 1 人
@@ -3573,7 +3675,7 @@ export class LiveEngine {
         b.tier - a.tier ||
         b.count - a.count ||
         (b.tiers[0] ?? 0) - (a.tiers[0] ?? 0) ||
-        a.name.localeCompare(b.name, 'zh'),
+        byName.compare(a.name, b.name),
     );
     return out;
   }
@@ -3688,13 +3790,17 @@ export class LiveEngine {
   }
 
   private refreshCovenants(): void {
-    this.state.covenants = this.computeCovenants(this.state.board, this.state.bench, this.bondSnapshot, true);
+    this.refreshView('covenants');
+    this.refreshView('predictedLayers');
+  }
+
+  private predictLayers(): PredictedLayersView | null {
     const liveRoster =
       this.roster && this.layoutKnown
         ? this.buildAttrRoster(this.roster, this.layout)
         : this.lastServerRoster;
     const pred = this.attributor.previewPredictedLayers(liveRoster, this.computeLiveBondStates());
-    this.state.predictedLayers = pred.prepStart.length || pred.prepEnd.length ? pred : null;
+    return pred.prepStart.length || pred.prepEnd.length ? pred : null;
   }
 
   /**
@@ -3709,7 +3815,18 @@ export class LiveEngine {
     const loadout = seat != null && baseKey
       ? this.playerLoadoutByKey.get(seat)?.get(baseKey) ?? null
       : null;
-    return resolveChessIdentity(this.data, chess, loadout);
+    // 自选编队的名字取自会中途改写的槽位表，每次都重新查。
+    if (key?.includes('_diy')) return resolveChessIdentity(this.data, chess, loadout);
+    // 其余只取决于数据版本、棋子和该座位的编队；整场只有几十种组合，却要查上万次。
+    if (this.identities.data !== this.data) this.identities = { data: this.data, plain: new Map(), byLoadout: new WeakMap() };
+    let known = this.identities.plain;
+    if (loadout) {
+      known = this.identities.byLoadout.get(loadout) ?? new Map();
+      this.identities.byLoadout.set(loadout, known);
+    }
+    let identity = known.get(chess);
+    if (!identity) known.set(chess, (identity = resolveChessIdentity(this.data, chess, loadout)));
+    return identity;
   }
 
   /** 棋子 → 头像文件名（支持按座位读取预备干员与自选 DIY）。 */
@@ -3718,14 +3835,19 @@ export class LiveEngine {
   }
 
   /** 棋子 → 图标/阶数字段（干员有 av，替补带 standInFor，装备无 av）。 */
-  private iconOf(chess: number, seat: number | null = this.seatUsed): { c: number; av: string; lv: number; standInFor?: string } {
+  private iconOf(chess: number, seat: number | null = this.seatUsed): Readonly<UnitIcon> {
     const info = this.resolveUnit(seat, chess);
-    return {
-      c: chess,
-      av: info.av,
-      lv: chessTier(this.data, chess),
-      ...(info.standInFor ? { standInFor: info.standInFor } : {}),
-    };
+    let icon = this.icons.get(info);
+    if (!icon) {
+      icon = {
+        c: chess,
+        av: info.av,
+        lv: chessTier(this.data, chess),
+        ...(info.standInFor ? { standInFor: info.standInFor } : {}),
+      };
+      this.icons.set(info, icon);
+    }
+    return icon;
   }
 
   private entityName(e: number): string {
@@ -3744,7 +3866,7 @@ export class LiveEngine {
   }
 
   private emit(
-    out: Step[],
+    out: StepSink,
     at: number,
     kind: string,
     label: string,
@@ -3762,7 +3884,7 @@ export class LiveEngine {
       kind,
       label,
       detail,
-      state: view ? cloneViewState(view) : cloneViewState(this.state),
+      state: view ?? this.state,
     };
     out.push(step);
   }

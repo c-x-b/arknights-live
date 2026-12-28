@@ -18,6 +18,7 @@ import {
   CovenantView,
   EnemyPoolView,
   LiveEngine,
+  type Frame,
   PlayerProfileView,
   Step,
   ShopProduct,
@@ -456,14 +457,51 @@ function multisetDiff(next: string[], prev: string[]): string[] {
   return added;
 }
 
-function cloneState(s: ViewState): ViewState {
-  // 去掉逐次伤害明细流（recent）与全 15 回合出怪计划（wavePlan），大幅减小 IPC 与存储体积
-  const copy = JSON.parse(JSON.stringify({
-    ...s,
-    damage: s.damage?.map(r => ({ ...r, recent: [] })),
-    wavePlan: Array.isArray(s.wavePlan) ? [] : s.wavePlan,
-  })) as ViewState;
+/** 与 JSON 往返等价的深拷贝：去掉 undefined，非有限数写成 null，-0 写成 0。画面状态里只有普通对象和数组。 */
+function plainCopy<T>(value: T): T;
+function plainCopy(value: unknown): unknown {
+  if (typeof value === 'number') return Number.isFinite(value) ? value + 0 : null;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : plainCopy(item)));
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    const item = (value as Record<string, unknown>)[key];
+    if (item !== undefined) copy[key] = plainCopy(item);
+  }
   return copy;
+}
+
+function sameContent(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  const keys = Object.keys(a);
+  return (
+    Array.isArray(a) === Array.isArray(b) &&
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => key in b && sameContent((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
+  );
+}
+
+/**
+ * 逐回合取整份画面。Ban 位和已结束的协防在后面每个回合都一样，各回合指向同一份，
+ * 传给页面时只复制一次；否则一局的数据有一半以上是重复的。
+ */
+function stateCopier(): (s: ViewState) => ViewState {
+  let banPool: ViewState['banPool'] = null;
+  let assistances: ViewState['assistances'] = [];
+  return (s) => {
+    // 去掉逐次伤害明细流（recent）与全 15 回合出怪计划（wavePlan），大幅减小 IPC 与存储体积
+    const copy = plainCopy({
+      ...s,
+      damage: s.damage?.map((r) => ({ ...r, recent: [] })),
+      wavePlan: Array.isArray(s.wavePlan) ? [] : s.wavePlan,
+    });
+    if (sameContent(copy.banPool, banPool)) copy.banPool = banPool;
+    banPool = copy.banPool;
+    copy.assistances = copy.assistances?.map((a, i) => (sameContent(a, assistances[i]) ? assistances[i] : a));
+    assistances = copy.assistances ?? [];
+    return copy;
+  };
 }
 
 interface RoundBucket {
@@ -476,8 +514,10 @@ interface RoundBucket {
   endAbs: number;
   goldStart: number | null;
   hpStart: number | null;
-  lastPrepState: ViewState | null;
-  firstBattleState: ViewState | null;
+  lastPrepFrame: number | null;
+  lastFrame: number | null;
+  prepHasBoard: boolean;
+  preBattleState: ViewState | null;
   lastState: ViewState;
   kills: number | null;
   leaks: number | null;
@@ -493,17 +533,26 @@ interface RoundBucket {
 
 export function buildMatchReview(record: MatchRecord, rawChess: ChessData, assetsDir?: string): MatchReview {
   const chess = resolveChessData(rawChess, record);
+  // 自选槽位由本局的 300 填入。数据表是多局共用的，缺 300 时不能沿用上一局的人选。
+  chess.diySlotChar.clear();
   const frames = record.frames;
   const t0 = frames.length ? frames[0].t : 0;
   const detected = detectSeat(frames);
   const seat = detected ?? record.header.seat ?? 4;
   const engine = new LiveEngine(chess, seat, detected !== null);
+  engine.deferViews();
   const ledger = new FinanceLedger(chess, seat);
 
+  const cloneState = stateCopier();
   const buckets = new Map<number, RoundBucket>();
   let eventSeq = 0;
 
-  const ensureBucket = (round: number, at: number, st: ViewState): RoundBucket => {
+  // 逐帧进入的回合之后必定另取一份完整画面（开战帧，或按 lastPrepFrame / lastFrame 补取），
+  // lastState 先只留这几个兜底字段；只由事件带出的回合没有自己的帧，才需要完整的一份。
+  const lastFields = ({ hp, term, boss, wave, enemyPool }: ViewState) => ({
+    hp, term, boss: boss && { ...boss }, wave: wave && { ...wave }, enemyPool: enemyPool && { ...enemyPool },
+  });
+  const ensureBucket = (round: number, at: number, st: ViewState, full?: () => ViewState): RoundBucket => {
     let b = buckets.get(round);
     if (!b) {
       b = {
@@ -515,9 +564,11 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
         settledHp: null,
         shop: { actions: [], refreshes: 0, openingTerm: st.term, seen: [] },
         hpStart: st.hp,
-        lastPrepState: null,
-        firstBattleState: null,
-        lastState: cloneState(st),
+        lastPrepFrame: null,
+        lastFrame: null,
+        prepHasBoard: false,
+        preBattleState: null,
+        lastState: full ? full() : (lastFields(st) as ViewState),
         kills: null,
         leaks: null,
         hpLoss: 0,
@@ -535,7 +586,7 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
     return b;
   };
 
-  const pushEvent = (b: RoundBucket, step: Step, key: boolean, kind: ReviewEvent['kind']): void => {
+  const pushEvent = (b: RoundBucket, step: Omit<Step, 'state'>, key: boolean, kind: ReviewEvent['kind']): void => {
     b.events.push({
       id: `ev-${++eventSeq}`,
       tMs: Math.max(0, Math.round(step.at - t0)),
@@ -547,13 +598,28 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
     });
   };
 
+  // 事件只用到决策池、结算及当时的血量。中途接入时结算可能先于对应回合出现，
+  // 这种情况仍要保留事件时的完整视图，不能拿下一回合的状态初始化上一回合。
+  // 事件属于当前回合时，这一帧结束就会建好该回合，不用另存。
+  const reviewStep = ({ state, ...step }: Step) => {
+    const result = step.kind === 'result' || step.kind === 'assist' ? /^第\s*(\d+)\s*回合/.exec(step.label) : null;
+    const round = result ? Number(result[1]) : state.round;
+    return {
+      ...step, round, hp: state.hp,
+      battle: state.battle && { ...state.battle },
+      decision: step.kind === 'decision' && state.decision ? structuredClone(state.decision) : null,
+      initial: round && round !== state.round && !buckets.has(round) ? cloneState(state) : null,
+    };
+  };
+
   let lastRound = 0;
   const shelf = new ShelfTracker();
-  for (const f of frames) {
+  // 循环体单独成函数：留在外层时，每次分析都要为整个大函数重新编译优化，约多花 20 ms。
+  const feed = (f: Frame, index: number) => {
     const fromChoice = shelf.choosing;
     const previousShelf = engine.current.shop;
     const previousBoard = engine.current.board;
-    const steps = engine.push(f);
+    const steps = engine.pushProjected(f, reviewStep);
     ledger.feed(f, engine.current);
     const st = engine.current;
     const round = st.round;
@@ -576,14 +642,15 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
       if (b.hpStart == null && st.hp != null) b.hpStart = st.hp;
       if (st.phase === 'prep') {
         const heartbeat = f.msg === 1 || f.msg === 2;
-        if (!b.lastPrepState || (st.board.length && (!heartbeat || previousBoard !== st.board))) {
-          b.lastPrepState = cloneState(st);
+        if (b.lastPrepFrame === null || (st.board.length && (!heartbeat || previousBoard !== st.board))) {
+          b.lastPrepFrame = index;
+          b.prepHasBoard = st.board.length > 0;
         }
       } else if (st.phase === 'battle') {
         if (b.battleStartAbs == null) b.battleStartAbs = f.t;
-        if (!b.firstBattleState) b.firstBattleState = cloneState(st);
+        if (!b.preBattleState) b.preBattleState = cloneState(st);
         // Boss 信息可能晚于开战首帧。只补元数据，保留真正的开战层数与站位。
-        else if (st.boss?.round === round && !b.firstBattleState.boss) b.firstBattleState.boss = { ...st.boss };
+        else if (st.boss?.round === round && !b.preBattleState.boss) b.preBattleState.boss = { ...st.boss };
       }
       if (st.phase === 'assist') b.assistPhase = true;
       if (st.assistance?.round === round && st.assistance.total > 0) {
@@ -602,22 +669,16 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
       }
       // 完整战前快照已经另存时，仅需保留末帧的血量、等级及敌情兜底字段。
       // 逐帧深拷贝战斗伤害和全队信息会显著拖慢历史索引。
-      if (b.firstBattleState || b.lastPrepState) {
-        b.lastState.hp = st.hp;
-        b.lastState.term = st.term;
-        b.lastState.boss = st.boss && { ...st.boss };
-        b.lastState.wave = st.wave && { ...st.wave };
-        b.lastState.enemyPool = st.enemyPool && { ...st.enemyPool };
-      } else b.lastState = cloneState(st);
+      if (b.preBattleState || b.lastPrepFrame !== null) {
+        Object.assign(b.lastState, lastFields(st));
+      } else b.lastFrame = index;
       lastRound = Math.max(lastRound, round);
     }
 
     for (const s of steps) {
-      // 作战结果/协防结算步骤有时在下一回合开始时或中途抓包首帧结算，优先归属到 label 里的原回合号
-      const resRoundMatch = (s.kind === 'result' || s.kind === 'assist') ? /^第\s*(\d+)\s*回合/.exec(s.label) : null;
-      const evRound = resRoundMatch ? Number(resRoundMatch[1]) : (s.state?.round || round);
+      const evRound = s.round || round;
       if (!evRound) continue;
-      const b = ensureBucket(evRound, s.at, s.state ?? st);
+      const b = ensureBucket(evRound, s.at, s.initial ?? st, () => s.initial ?? cloneState(st));
 
       // 单局页需要包含低费干员；攻略时间线仍沿用原来的关键事件筛选。
       if (s.product && (s.kind === 'buy' || s.kind === 'sell' || s.kind === 'pick')) {
@@ -642,7 +703,7 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
         if (s.label.startsWith('你选了 ')) {
           const pick = s.label.slice('你选了 '.length).trim();
           const kind = /悬赏|特训/.test(s.detail) ? '悬赏' : /装备/.test(s.detail) ? '装备' : '决策';
-          const pool = s.state.decision;
+          const pool = s.decision;
           const alternatives = pool?.round === evRound
             ? pool.options.map(o => o.name.trim()).filter(n => n && n !== pick) : [];
           b.decisions.push({ kind: pool?.kind === 'bounty' ? '悬赏' : kind, pick, detail: s.detail, alternatives });
@@ -653,12 +714,12 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
           pushEvent(b, s, true, 'command');
         }
       } else if (s.kind === 'result') {
-        const result = s.state.battle;
+        const result = s.battle;
         if (result) {
           b.kills = result.kills;
           b.leaks = result.leaks;
           b.hpLoss = result.loss;
-          b.settledHp = s.state.hp;
+          b.settledHp = s.hp;
         }
         if ((b.leaks ?? 0) > 0 || b.hpLoss > 0) {
           pushEvent(b, s, true, 'result');
@@ -676,7 +737,8 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
         pushEvent(b, s, false, 'equip');
       }
     }
-  }
+  };
+  frames.forEach(feed);
 
   // 并入玩家在监听时按 F8 打下的标记点
   const markers = loadMarkers(record.file);
@@ -705,6 +767,31 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
   const assistSummary = summarizeAssistances(finalAssistances);
   const normalMax = finalSnapshot.enemyPool?.normalMax ?? 13;
 
+  // 正常对局直接用开战帧。只在缺帧或未打完时，按原顺序一次补齐所有需要的休整帧。
+  // 同一回合最后一次有效布阵可能早于最后一帧，不能直接引用一直在变的 engine.current。
+  const fallbackFrames = new Map<number, RoundBucket>();
+  for (const b of sortedBuckets) {
+    if (b.preBattleState && (b.preBattleState.board.length || !b.prepHasBoard)) continue;
+    const index = b.lastPrepFrame ?? b.lastFrame;
+    if (index !== null) fallbackFrames.set(index, b);
+  }
+  const restore = (index: number, state: ViewState) => {
+    const b = fallbackFrames.get(index);
+    if (!b) return;
+    if (b.lastPrepFrame !== null) b.preBattleState = cloneState(state);
+    else b.lastState = cloneState(state); // 只有等待/结算帧的残局
+    fallbackFrames.delete(index);
+  };
+  restore(frames.length - 1, engine.current);
+  if (fallbackFrames.size) {
+    const replay = new LiveEngine(chess, seat, detected !== null);
+    replay.deferViews();
+    for (let i = 0; i < frames.length && fallbackFrames.size; i++) {
+      replay.pushProjected(frames[i], () => undefined);
+      restore(i, replay.current);
+    }
+  }
+
   // 逐回合计算相对上一回合的变化、标签与推荐评分
   const rounds: ReviewRound[] = [];
   const curve: ReviewCurvePoint[] = [];
@@ -716,9 +803,7 @@ export function buildMatchReview(record: MatchRecord, rawChess: ChessData, asset
 
   for (const b of sortedBuckets) {
     // 优先采用刚进战斗（已锁定布阵与本回合敌情）或休整末期（有干员摆位）的快照
-    const pre = (b.firstBattleState && (b.firstBattleState.board.length > 0 || !b.lastPrepState?.board.length))
-      ? b.firstBattleState
-      : (b.lastPrepState ?? b.lastState);
+    const pre = b.preBattleState ?? b.lastState;
     // 若该回合在休整末期有敌情但进战后同步了完整波次，尽量保证波次存在
     if (!pre.wave && b.lastState.wave?.round === b.round) pre.wave = b.lastState.wave;
     if (!pre.boss && b.lastState.boss?.round === b.round) pre.boss = b.lastState.boss;

@@ -11,6 +11,11 @@ body,
   font-size: 13px;
 }
 
+/* 数据是用来看的：文字上保持箭头，仍可拖动选中复制；输入框不受影响 */
+body {
+  cursor: default;
+}
+
 /* 全局深色细滚动条：彻底消除 Windows 原生白色丑滚动条 */
 * {
   scrollbar-width: thin;

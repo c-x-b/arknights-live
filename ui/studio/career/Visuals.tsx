@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EChartsCoreOption } from 'echarts/core';
-import type { Bond, Unit, Round } from './model';
-import { damageText, sum } from './model';
+import type { Bond } from './model';
+import { useTween, type Pace } from './motion';
 import bands from './bands.json';
 
 const base = window.api?.assetsBase;
 export const bondUrl = (id: string) => base + '/covenant-icons/' + encodeURIComponent(id) + '.png';
+export const avatarUrl = (av: string) => base + '/operator-avatars/' + encodeURIComponent(av) + '.png';
+export const equipUrl = (name: string) => base + '/equipment-icons/' + encodeURIComponent(name.replace(/^精锐/, '')) + '.png';
+export const enemyUrl = (id: string) => base + '/enemy-icons/' + encodeURIComponent(id) + '.png';
 export function Icon({ name, src, size, cls = '' }: { name: string; src?: string; size: number; cls?: string }) {
   const [bad, setBad] = useState('');
   return (
@@ -18,11 +21,16 @@ export function Icon({ name, src, size, cls = '' }: { name: string; src?: string
     </span>
   );
 }
-export function Strategy({ name, size = 36 }: { name: string; size?: number }) {
+/** 去掉策略名两头的引号，如 “追随者们”。 */
+export const plainName = (name: string) => name.replace(/^[“"]+|[”"]+$/g, '');
+export function strategyUrl(name: string) {
   const map = bands as Record<string, string>;
-  const bare = name.replace(/^[“"]+|[”"]+$/g, '');
+  const bare = plainName(name);
   const id = map[name] ?? map[bare] ?? map[`“${bare}”`] ?? (/^band_[a-z0-9_]+$/i.test(name) ? name : undefined);
-  const src = id ? base + '/strategy-icons/' + encodeURIComponent(id) + '.webp' : undefined;
+  return id ? base + '/strategy-icons/' + encodeURIComponent(id) + '.webp' : undefined;
+}
+export function Strategy({ name, size = 36 }: { name: string; size?: number }) {
+  const src = strategyUrl(name);
   const fallback = name.replace(/^[“"「『《]+/, '').slice(0, 1) || name.slice(0, 1);
   const [bad, setBad] = useState('');
   return (
@@ -58,64 +66,39 @@ export function BondIcon({ bond, size = 22, stack = true, active = true }: { bon
     </span>
   );
 }
-/** Same short form as stronghold_stats shortNumber: 万 / 亿 in a smaller unit. */
-export function Short({ v }: { v?: number | null }) {
-  if (v == null) return <>—</>;
-  if (v >= 1e8)
-    return (
-      <>
-        {(v / 1e8).toFixed(2)}
-        <small>亿</small>
-      </>
-    );
-  if (v >= 1e4)
-    return (
-      <>
-        {(v / 1e4).toFixed(v >= 1e6 ? 0 : 1)}
-        <small>万</small>
-      </>
-    );
-  return <>{Math.round(v).toLocaleString()}</>;
-}
-export function Piece({ unit: u, top = 0, size = 52 }: { unit: Unit; top?: number; size?: number }) {
+// 自绘的实心图标：漏怪是跑动的小人，姿势参照游戏里的漏怪标记；兜怪是盾牌。
+const glyph = {
+  leak: (
+    <>
+      <circle cx="10.1" cy="3.9" r="2.7" />
+      <path d="M9.4 8.48A1.5 1.5 0 0 1 10.16 8.07L15.95 6.88A1.7 1.7 0 0 1 17.94 8.14L18.83 11.79A0.35 0.35 0 0 1 18.58 12.21L17.02 12.59A0.35 0.35 0 0 1 16.6 12.33L15.95 9.67A0.45 0.45 0 0 0 15.42 9.34L14.94 9.44A0.85 0.85 0 0 0 14.28 10.45L15.42 15.7A0.7 0.7 0 0 0 16.61 16.03L18.92 13.57A0.35 0.35 0 0 1 19.42 13.55L20.58 14.65A0.35 0.35 0 0 1 20.6 15.14L16.52 19.49A1.35 1.35 0 0 1 14.37 19.23L13.39 17.52A1.1 1.1 0 0 0 11.92 17.09L9.89 18.18A0.5 0.5 0 0 0 9.7 18.89L11.49 21.8A0.35 0.35 0 0 1 11.38 22.28L10.02 23.12A0.35 0.35 0 0 1 9.54 23.01L7.02 18.92A1.5 1.5 0 0 1 7.58 16.81L8.8 16.16A1.6 1.6 0 0 0 9.62 14.53L9.4 12.86A0.5 0.5 0 0 0 8.55 12.58L8.27 12.85A1.7 1.7 0 0 1 7.07 13.35L3.05 13.35A0.35 0.35 0 0 1 2.7 13L2.7 11.4A0.35 0.35 0 0 1 3.05 11.05L6.49 11.05A0.8 0.8 0 0 0 7.06 10.82z" />
+    </>
+  ),
+  cover: <path fill-rule="evenodd" d="M12 2 3.8 5.2v6.3c0 5.1 3.4 8.8 8.2 10.5 4.8-1.7 8.2-5.4 8.2-10.5V5.2zM7.3 11.9l1.6-1.6 2.3 2.3 4.3-4.7 1.7 1.5-5.9 6.5z" />,
+};
+export function Glyph({ kind }: { kind: 'leak' | 'cover' }) {
   return (
-    <div
-      class={'squad-unit' + (u.elite ? ' is-upgraded' : '') + (top ? ' has-dmg' : '')}
-      title={
-        u.name +
-        (u.elite ? ' · 精锐' : '') +
-        (u.gear?.length ? '\n装备：' + u.gear.join(' / ') : '') +
-        (u.damage != null
-          ? '\nBoss 伤害：' +
-            Math.round(u.damage).toLocaleString() +
-            (u.share != null ? '（' + (100 * u.share).toFixed(1) + '%）' : '')
-          : '') +
-        (u.dps != null ? '\nDPS：' + u.dps.toLocaleString() : '')
-      }
-    >
-      <Icon size={size} name={u.name} src={base + '/operator-avatars/' + encodeURIComponent(u.av) + '.png'} cls="gi-char" />
-      <div class="squad-unit-name">{u.name}</div>
-      <div class="squad-equips">
-        {u.gear?.slice(0, 3).map((g) => (
-          <Icon
-            size={18}
-            name={g}
-            src={base + '/equipment-icons/' + encodeURIComponent(g.replace(/^精锐/, '')) + '.png'}
-            cls={'gi-item' + (/^精锐/.test(g) ? ' is-elite' : '')}
-          />
-        ))}
-      </div>
-      {top > 0 && (
-        <div class={'squad-dmg' + (u.damage === top ? ' is-top' : '')}>
-          <div class="squad-dmg-bar">
-            <i style={{ width: (((u.damage ?? 0) / top) * 100).toFixed(1) + '%' }} />
-          </div>
-          <div class="squad-dmg-val">{u.included ? <small>已合计</small> : u.damage != null ? <Short v={u.damage} /> : '—'}</div>
-          {u.dps != null && <div class="squad-dmg-dps">DPS {u.dps.toLocaleString()}</div>}
-          {u.combined && <span class="dmg-group">{u.combined} 名合计</span>}
-        </div>
-      )}
-    </div>
+    <svg class={'glyph is-' + kind} viewBox="0 0 24 24" aria-hidden="true">
+      {glyph[kind]}
+    </svg>
+  );
+}
+/** 万 / 亿 的缩写。单位按 scale 定，数字滚动时单位不会跳。 */
+export function short(v: number, scale = v): [string, string] {
+  if (scale >= 1e8) return [(v / 1e8).toFixed(2), '亿'];
+  if (scale >= 1e4) return [(v / 1e4).toFixed(scale >= 1e6 ? 0 : 1), '万'];
+  return [Math.round(v).toLocaleString(), ''];
+}
+export const percent = (v: number) => (v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0) + '%';
+/** 滚动到目标值的数字。 */
+export function Count({ v, pace }: { v: number; pace?: Pace | (() => Pace) }) {
+  const [now] = useTween([v], pace);
+  const [num, unit] = short(now, v);
+  return (
+    <>
+      {num}
+      {unit && <small>{unit}</small>}
+    </>
   );
 }
 
@@ -124,28 +107,12 @@ type PlotProps = {
   option: EChartsCoreOption;
   pick?: (index: number) => void;
   count?: number;
-  highlight?: string;
-  onHover?: (name: string) => void;
   setup?: (chart: ReturnType<typeof import('./charts').init>) => void;
 };
-export function Plot({ className = 'chart-box', option, pick, count = 0, highlight, onHover, setup }: PlotProps) {
+export function Plot({ className = 'chart-box', option, pick, count = 0, setup }: PlotProps) {
   const host = useRef<HTMLDivElement>(null);
   const handler = useRef(pick);
   handler.current = pick;
-  const hoverRef = useRef(onHover);
-  hoverRef.current = onHover;
-  const chartRef = useRef<ReturnType<typeof import('./charts').init> | undefined>(undefined);
-  const lit = useRef('');
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || lit.current === (highlight ?? '')) return;
-    if (lit.current) chart.dispatchAction({ type: 'downplay', seriesIndex: 0, name: lit.current });
-    lit.current = highlight ?? '';
-    if (lit.current) {
-      chart.dispatchAction({ type: 'highlight', seriesIndex: 0, name: lit.current });
-      chart.dispatchAction({ type: 'showTip', seriesIndex: 0, name: lit.current });
-    } else chart.dispatchAction({ type: 'hideTip' });
-  }, [highlight]);
   useEffect(() => {
     let closed = false;
     const node = host.current!;
@@ -159,15 +126,11 @@ export function Plot({ className = 'chart-box', option, pick, count = 0, highlig
       const { init } = await import('./charts');
       if (closed || chart || !node.clientWidth || !node.clientHeight) return;
       chart = init(node);
-      chartRef.current = chart;
-      lit.current = '';
       chart.setOption({
         animation: false,
         textStyle: { fontFamily: 'Bahnschrift, Microsoft YaHei UI' },
         ...option,
       });
-      chart.on('mouseover', (p: { name?: string }) => hoverRef.current?.(p.name ?? ''));
-      chart.on('mouseout', () => hoverRef.current?.(''));
       setup?.(chart);
       if (count)
         chart.getZr().on('click', (event) => {
@@ -182,7 +145,6 @@ export function Plot({ className = 'chart-box', option, pick, count = 0, highlig
       closed = true;
       observer.disconnect();
       chart?.dispose();
-      chartRef.current = undefined;
     };
   }, [option, count]);
   return <div ref={host} class={className} />;
@@ -227,108 +189,3 @@ export const growth = {
     },
   },
 };
-
-type Slice = { name: string; value: number; color: string };
-function Ring({ title, slices, empty }: { title: string; slices: Slice[]; empty: boolean }) {
-  const shown = slices.filter((s) => s.value > 0).sort((a, b) => b.value - a.value);
-  const total = sum(shown.map((s) => s.value));
-  // The legend drives the ring; hovering the ring itself only marks the legend row.
-  const [row, setRow] = useState(''),
-    [sector, setSector] = useState('');
-  const hover = row || sector;
-  // Plot rebuilds its chart whenever the option changes, so hovering must not produce a new one.
-  const option = useMemo(
-    () => ({
-      // Only the hover transition is animated, not the first draw.
-      animation: true,
-      animationDuration: 0,
-      stateAnimation: { duration: 300, easing: 'cubicOut' as const },
-      tooltip: { ...tooltip, trigger: 'item', formatter: '{b}　{c} G' },
-      series: [
-        {
-          type: 'pie',
-          radius: ['66%', '88%'],
-          label: { show: false },
-          stillShowZeroSum: false,
-          emphasis: { scale: true, scaleSize: 6 },
-          emptyCircleStyle: { color: 'rgba(255,255,255,0.07)' },
-          itemStyle: { borderColor: '#131518', borderWidth: 2 },
-          data: shown.map((s) => ({ name: s.name, value: s.value, itemStyle: { color: s.color } })),
-        },
-      ],
-    }),
-    [JSON.stringify(shown)],
-  );
-  return (
-    <div class="finance-box">
-      <div class="finance-ring">
-        <Plot option={option} highlight={row} onHover={setSector} />
-        <div class="finance-center">
-          {title}
-          <strong>{empty ? '暂无数据' : total + ' G'}</strong>
-        </div>
-      </div>
-      <div class="finance-key" onMouseLeave={() => setRow('')}>
-        {shown.map((s) => (
-          <div data-name={s.name} class={hover === s.name ? 'active' : ''} onMouseEnter={() => setRow(s.name)}>
-            <i style={{ background: s.color }} />
-            {s.name}
-            <b>{s.value} G</b>
-            <span>{((100 * s.value) / total).toFixed(1)}%</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-const incomeCats: Array<[string, string]> = [
-  ['基础发放', '#3a9be6'],
-  ['远见', '#a98bf5'],
-  ['装备', '#2ec5d3'],
-  ['出售收入', '#ffcc00'],
-  ['悬赏收入', '#ff7a45'],
-  ['其他', '#a9aeb5'],
-];
-const costCats: Array<[string, string]> = [
-  ['干员', '#3a9be6'],
-  ['装备', '#2ec5d3'],
-  ['刷新', '#a98bf5'],
-  ['升本', '#ffcc00'],
-  ['其他', '#a9aeb5'],
-];
-export const gapHint = '这部分差额没有找到对应的操作，已按增减计入资金获取或资金花费的「其他」。';
-export function Finance({ rows, number, select }: { rows: Round[]; number: number; select: (n: number) => void }) {
-  const list = number ? rows.filter((r) => r.number === number) : rows;
-  const covered = list.filter((r) => r.expenses);
-  const withIncome = covered.filter((r) => r.income);
-  const totals = (key: 'income' | 'expenses', from: Round[], cats: Array<[string, string]>) =>
-    cats.map(([name, color], i) => ({ name, color, value: sum(from.map((r) => r[key]?.[i] ?? 0)) }));
-  const missing = list.filter((r) => !r.expenses || !r.income);
-  const gaps = covered.filter((r) => r.source?.finance?.gap);
-  return (
-    <div class="card finance-card">
-      <div class="card-head">
-        <h3>资金收支</h3>
-        <select
-          class="gf-select"
-          aria-label="资金统计回合"
-          value={number}
-          onChange={(e) => select(+e.currentTarget.value)}
-        >
-          <option value="0">全部回合</option>
-          {rows.map((r) => (
-            <option value={r.number}>第 {r.number} 回合</option>
-          ))}
-        </select>
-      </div>
-      <div class="finance-pair">
-        <Ring title="资金获取" slices={totals('income', withIncome, incomeCats)} empty={!withIncome.length} />
-        <Ring title="资金花费" slices={totals('expenses', covered, costCats)} empty={!covered.length} />
-      </div>
-      <small>{missing.length ? missing.map((r) => 'R' + r.number).join('、') + ' 收支待核对' : ''}</small>
-      <small title={gapHint}>
-        {gaps.length ? gaps.map((r) => 'R' + r.number + '（' + r.source!.finance!.gap + ' G）').join('、') + '有少量差额计入「其他」' : ''}
-      </small>
-    </div>
-  );
-}

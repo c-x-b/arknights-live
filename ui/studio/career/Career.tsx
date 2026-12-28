@@ -1,7 +1,7 @@
 import { Account } from './Account';
 import type { SklandGarrisonSummary } from '../../../src/main/skland';
 import type { ComponentChildren } from 'preact';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { MatchReview, LocalHistoryMatchItem } from '@engine/review';
 import { Companion, Settings, type CompanionProps } from './Companion';
 import { PreviewBar } from '../components/PreviewBar';
@@ -9,31 +9,29 @@ import { UpdateBar } from '../components/UpdateBar';
 import { UpdateNotesModal } from '../components/UpdateNotesModal';
 import { GuidePage } from './GuidePage';
 import type { RecordSummary } from '../types';
-import { Detail, MatchBar } from './Detail';
+import { Detail } from './Detail';
+import { MatchBar } from './MatchBar';
+import { MatchList } from './MatchList';
 import { Overview } from './Overview';
-import { BondIcon, Strategy } from './Visuals';
-import { withOfficial, localMatch, matchesQuery, resultText, rate, roundSpans, type Match } from './model';
+import { ReviewLoader } from './review-loader';
+import { withOfficial, localMatch, matchesQuery, type Match } from './model';
+import { calm, useFor } from './motion';
+import { applyTexture } from './texture';
+import { TURN, TURN_EASE, wipe } from './wipe';
 import './tokens.css';
 import './base.css';
 import './components.css';
 import './overview.css';
 import './match.css';
+import './match-page.css';
+import './review.css';
 import './settings.css';
 import './studio-career.css';
 
 const tabs = ['总览', '对局', '攻略中心', '设置'] as const;
-const dayKey = (d: Date) =>
-  d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-function dateLabel(date: string) {
-  if (!date || date === '日期未知') return '未知日期';
-  const now = new Date();
-  if (date === dayKey(now)) return '今天 · ' + date.slice(5);
-  if (date === dayKey(new Date(now.getTime() - 86400000))) return '昨天 · ' + date.slice(5);
-  return date;
-}
 const blank = { mode: '', strategy: '', difficulty: '' };
 const LIST_KEY = 'arknights-live:match-list';
-const narrowQuery = window.matchMedia('(max-width: 1110px)');
+const narrowQuery = window.matchMedia('(max-width: 1239px)');
 function readListOpen() {
   try {
     return window.localStorage.getItem(LIST_KEY) !== '0';
@@ -41,13 +39,14 @@ function readListOpen() {
     return true;
   }
 }
+/** 始终在对局页左上角的同一个按钮，开合后焦点和鼠标位置都不变。 */
 function ListToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
   const label = open ? '收起对局列表' : '展开对局列表';
   return (
-    <button type="button" class="list-toggle" title={label} aria-label={label} aria-expanded={open} onClick={onClick}>
-      <svg viewBox="0 0 24 24">
+    <button type="button" class="list-toggle" title={label} aria-label={label} aria-controls="match-list" aria-expanded={open} onClick={onClick}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M3 4.5h18v15H3zM9 4.5v15" />
-        <path d={open ? 'm16.5 9-3 3 3 3' : 'm13.5 9 3 3-3 3'} />
+        <path class="fold" d="m16.5 9-3 3 3 3" />
       </svg>
     </button>
   );
@@ -113,6 +112,118 @@ function useHistory(records: RecordSummary[], rescan: number) {
   }, [history, records]);
   return { matches, loading, done, failed };
 }
+
+/** 已经读完、正在显示的那一局。换对局时先留着上一局，新的读完再一起换。 */
+interface Loaded {
+  id: string;
+  file?: string;
+  stamp: string;
+  review?: MatchReview;
+  error: string;
+}
+function useReview(record: Match | undefined, records: RecordSummary[], active: boolean) {
+  const [loader] = useState(() => new ReviewLoader((file) => window.api!.analyzeRecord(file)));
+  const [loaded, setLoaded] = useState<Loaded>();
+  const [attempt, setAttempt] = useState(0);
+  const id = record?.id,
+    file = record?.file;
+  const stampOf = (path?: string) => {
+    const info = path && records.find((r) => r.file === path);
+    return info ? info.size + '/' + info.mtimeMs : '';
+  };
+  const stamp = stampOf(file);
+  useLayoutEffect(() => {
+    if (!active || !id) return;
+    if (!file) return setLoaded({ id, stamp, error: '' });
+    loader.select(file, stamp, (review) => {
+      setLoaded({ id, file, stamp, review, error: review ? '' : '无法分析该记录，请检查文件是否完整。' });
+    });
+    return () => loader.clearSelection();
+  }, [id, file, stamp, active, attempt, loader]);
+  const visible = loaded && loaded.stamp === stampOf(loaded.file) ? loaded : undefined;
+  const pending = active && !!file && (visible?.id !== id || visible?.file !== file);
+  function retry() {
+    setLoaded(undefined);
+    setAttempt((n) => n + 1);
+  }
+  const prefetch = (path?: string) => {
+    const version = stampOf(path);
+    if (path && version) loader.prefetch(path, version);
+  };
+  return { loaded: visible, pending, retry, prefetch };
+}
+
+/** 鼠标在某一局上停一下、或键盘移到它，多半就要点开。返回挂在列表外层的事件。 */
+function useIntent(prefetch: (file?: string) => void) {
+  const now = useRef(prefetch);
+  now.current = prefetch;
+  const waiting = useRef<{ file?: string; timer: number }>({ timer: 0 }).current;
+  useEffect(() => () => window.clearTimeout(waiting.timer), []);
+  return (e: Event) => {
+    const file = (e.target as Element).closest<HTMLElement>('[data-record]')?.dataset.record;
+    if (file === waiting.file) return;
+    window.clearTimeout(waiting.timer);
+    waiting.file = file;
+    if (file) waiting.timer = window.setTimeout(() => now.current(file), 60);
+  };
+}
+
+function ReviewPending() {
+  const [show, setShow] = useState(false);
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => setShow(true), 300);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return show ? <span class="review-pending" role="status" aria-label="正在读取对局" /> : null;
+}
+
+/** 列表开合和进出棋盘时，顶栏左边从原来的位置滑到新位置；正文的宽度一步到位，不跟着每帧重排。 */
+function usePaneMotion(boardOpen: boolean, listShown: boolean, floats: boolean) {
+  const pane = useRef<HTMLElement>(null);
+  const seen = useRef({ boardOpen, key: '' });
+  const from = useRef<number | null>(null),
+    slide = useRef<Animation>(undefined),
+    turning = useRef(false);
+  const [, redraw] = useState(0);
+  const bar = () => pane.current?.querySelector<HTMLElement>('.match-bar');
+  const key = `${floats}/${listShown}`;
+  const turned = seen.current.boardOpen !== boardOpen;
+  if (turned || seen.current.key !== key) {
+    // 这次渲染之前的位置，动画走到一半时量到的就是当前看到的。
+    from.current = bar()?.getBoundingClientRect().left ?? null;
+    if (turned) turning.current = true;
+    seen.current = { boardOpen, key };
+  }
+  useLayoutEffect(() => {
+    const el = bar(),
+      start = from.current;
+    slide.current?.cancel();
+    if (!el || start == null || calm() || !el.clientWidth) return;
+    const shift = start - el.getBoundingClientRect().left;
+    if (Math.abs(shift) < 1) return;
+    const end = parseFloat(getComputedStyle(el).marginLeft);
+    slide.current = el.animate(
+      [{ marginLeft: end + shift + 'px' }, { marginLeft: end + 'px' }],
+      turning.current ? { duration: TURN, easing: TURN_EASE } : { duration: listShown ? 280 : 240, easing: 'cubic-bezier(.24,.73,.24,1)' },
+    );
+  }, [boardOpen, key]);
+  const first = useRef(true);
+  useLayoutEffect(() => {
+    if (first.current) return void (first.current = false);
+    const stage = pane.current!.querySelector<HTMLElement>('.match-stage')!;
+    const stop = wipe(stage, stage.querySelector<HTMLElement>(boardOpen ? '.board-host' : '.main-panel')!, boardOpen);
+    const done = window.setTimeout(() => {
+      turning.current = false;
+      redraw((n) => n + 1);
+    }, TURN + 20);
+    return () => {
+      stop();
+      window.clearTimeout(done);
+    };
+  }, [boardOpen]);
+  return { pane, turning: turning.current };
+}
+
 export function Career(props: Props) {
   const { saved, rescan, companion: l, records, guideRequest, onReplay, board, boardFile, onCloseBoard } = props;
   const boardOpen = Boolean(board);
@@ -121,6 +232,8 @@ export function Career(props: Props) {
   const [notice, setNotice] = useState('');
   const [updateNotesOpen, setUpdateNotesOpen] = useState(false);
   const handled = useRef('');
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => applyTexture(root.current!), []);
 
   const [page, setPage] = useState<(typeof tabs)[number]>('总览');
   const [panel, setPanel] = useState(''),
@@ -148,9 +261,7 @@ export function Career(props: Props) {
     [query, setQuery] = useState('');
   const [selected, setSelected] = useState(''),
     [examples, setExamples] = useState<Match[] | null>(null);
-  const [detail, setDetail] = useState<MatchReview>(),
-    [error, setError] = useState(''),
-    [playError, setPlayError] = useState('');
+  const search = useRef<HTMLInputElement>(null);
   const main = useRef<HTMLElement>(null);
   const { matches, loading, done, failed } = useHistory(records, rescan);
   const [guide, setGuide] = useState<{ file?: string } | undefined>();
@@ -187,10 +298,13 @@ export function Career(props: Props) {
   );
   const counted = useMemo(() => filtered.filter((m) => !m.unavailable), [filtered]);
   const shown = useMemo(() => filtered.filter((m) => matchesQuery(m, query)), [filtered, query]);
-  const record = shown.find((m) => m.id === selected) ?? shown[0];
+  // 搜索和筛选只影响列表，正在看的对局不跟着换。
+  const record = all.find((m) => m.id === selected) ?? filtered[0];
   const file = record?.file;
-  const info = records.find((r) => r.file === file);
+  const [playError, setPlayError] = useFor(record?.id ?? '', '');
+  const fresh = useRef(false);
   const visit = useCallback((id: string) => {
+    fresh.current = true;
     setSelected(id);
     setQuery('');
     setPage('对局');
@@ -230,49 +344,33 @@ export function Career(props: Props) {
   );
   const guideVisible = page === '攻略中心' && !examples;
   const open = page === '对局';
-  const [visited, setVisited] = useState(false);
   useEffect(() => {
-    if (open) {
-      setVisited(true);
-      if (record && selected !== record.id) setSelected(record.id);
-    }
+    if (open && record && selected !== record.id) setSelected(record.id);
   }, [open, record?.id, selected]);
+  const { loaded, pending, retry, prefetch } = useReview(record, records, open && !boardOpen);
+  const intent = useIntent(prefetch);
+  // 停在别的页面时，先把点「对局」会看到的那一局读好；正在打的时候不占用处理器。
+  const ahead = !open && !loading && l.live?.phase !== 'playing' ? file : undefined;
   useEffect(() => {
-    if (!visited) return;
-    setDetail(undefined);
-    setError('');
-    setPlayError('');
-    if (!file) return;
-    let current = true;
-    const delayed = window.setTimeout(() => {
-      window
-        .api!.analyzeRecord(file)
-        .then((v) => {
-          if (current) setDetail(v);
-        })
-        .catch(() => {
-          if (current) setError('无法分析该记录，请检查文件是否完整。');
-        });
-    }, 70);
-    return () => {
-      window.clearTimeout(delayed);
-      current = false;
-    };
-  }, [file, info?.size, info?.mtimeMs, visited]);
-  const lastViewed = useRef('');
-  useEffect(() => {
-    if (open && record && record.id !== lastViewed.current) {
-      lastViewed.current = record.id;
-      main.current?.scrollTo(0, 0);
-    }
-  }, [record?.id, open]);
+    if (!ahead) return;
+    const timer = window.setTimeout(() => prefetch(ahead), 500);
+    return () => window.clearTimeout(timer);
+  }, [ahead, records]);
+  const view = record && loaded && all.find((m) => m.id === loaded.id && m.file === loaded.file);
+  // 在对局页里换对局时保留滚动位置，从别的页面点进来才回到顶部。
+  useLayoutEffect(() => {
+    if (!open || !fresh.current) return;
+    fresh.current = false;
+    main.current?.scrollTo(0, 0);
+  }, [open]);
   useEffect(() => {
     if (!panel && !drawer) return;
     const close = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setPanel('');
-        setDrawer(false);
-      }
+      if (e.key !== 'Escape') return;
+      setPanel('');
+      setDrawer(false);
+      // 焦点还在列表里时交给开关，免得跟着列表一起藏起来。
+      if (pane.current?.querySelector('.list-view')?.contains(document.activeElement)) pane.current.querySelector<HTMLElement>('.list-toggle')?.focus();
     };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
@@ -302,20 +400,27 @@ export function Career(props: Props) {
     }
   }
   function backToReview() {
-    // 回放期间可能改过筛选或搜索，确保回到的是刚才那一局。
+    // 回放期间可能换过数据来源，确保回到的是刚才那一局。
     if (boardMatch) {
-      if (!shown.some((m) => m.id === boardMatch.id)) {
-        setFilters(blank);
-        setQuery('');
-        setScope('both');
-      }
+      if (!all.some((m) => m.id === boardMatch.id)) setScope('both');
       setSelected(boardMatch.id);
     }
     onCloseBoard();
   }
+  function pick(m: Match) {
+    setSelected(m.id);
+    setDrawer(false);
+    // 正在看回放时换局，继续停在回放。
+    if (!boardOpen) return;
+    if (boardFile && m.file) void play(m.file);
+    else onCloseBoard();
+  }
   const current = boardOpen ? boardMatch?.id : record?.id;
-  const barFile = boardOpen ? boardFile : file;
-  const barReview = barFile && detail?.meta.file === barFile ? detail : undefined;
+  // 顶栏和下面的内容一起换。
+  const barMatch = boardOpen ? boardMatch : (view ?? record);
+  const barFile = boardOpen ? boardFile : barMatch?.file;
+  const barReview = barMatch && loaded?.id === barMatch.id && loaded.file === barFile ? loaded.review : undefined;
+  const { pane, turning } = usePaneMotion(boardOpen, listShown, listFloats);
   // 关掉开发者模式时，收起只在该模式下可用的内容。
   useEffect(() => {
     if (l.devMode) return;
@@ -332,7 +437,6 @@ export function Career(props: Props) {
     setPanel('');
     setPage('总览');
   }
-  const wr = rate(shown);
   const count = Object.values(filters).filter(Boolean).length + Number(scope !== 'both' && !!cloud && !examples);
   const status =
     l.live?.phase === 'error'
@@ -378,7 +482,7 @@ export function Career(props: Props) {
     </div>
   );
   return (
-    <div class="career">
+    <div ref={root} class="career">
       <div
         class="app-root"
         onClick={(e) => {
@@ -400,7 +504,7 @@ export function Career(props: Props) {
                     data-tab={tab}
                     class={'nav-tab ' + (page === tab ? 'active' : '')}
                     onClick={() => {
-                      if (tab === '攻略中心' && !examples && !guide) showGuide({ file });
+                      if (tab === '攻略中心' && !examples && !guide) showGuide({ file: open ? barFile ?? undefined : file });
                       else setPage(tab);
                       setDrawer(false);
                     }}
@@ -563,144 +667,75 @@ export function Career(props: Props) {
               empty
             )}
           </section>
-          <section class={'view-pane matches-pane' + (listFloats || !listShown ? ' list-off' : '')} hidden={!open}>
-            {listFloats && drawer && <div class="shade" onClick={() => setDrawer(false)} />}
-            <aside class={'sidebar' + (listFloats ? ' floating' : '')} hidden={!listShown}>
-              <div class="filters">
-                <ListToggle open onClick={toggleList} />
-                <div class="search-box">
-                  <svg viewBox="0 0 24 24">
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="m20 20-3.5-3.5" />
-                  </svg>
-                  <input
-                    placeholder="搜索策略、阵容、盟约或文件名"
-                    value={query}
-                    onInput={(e) => setQuery(e.currentTarget.value)}
-                  />
-                </div>
-              </div>
-              <div class="list-header">
-                <span class="list-header-title">
-                  共 <b>{shown.length}</b> 局 · 胜率{' '}
-                  <b style={{ color: wr.color }} title={shown.length < 3 ? '样本不足' : undefined}>
-                    {wr.value == null ? '0%' : Math.round(wr.value * 100) + '%'}
-                  </b>
-                </span>
-                <span class="count">
-                  {wr.wins}胜 {wr.losses}负
-                </span>
-              </div>
-              <div class="match-list">
-                {shown.map((m, i) => (
-                  <>
-                    {shown[i - 1]?.date.slice(0, 10) !== m.date.slice(0, 10) && (
-                      <div class="match-date-group">
-                        <span class="match-date-label">{dateLabel(m.date.slice(0, 10))}</span>
-                      </div>
-                    )}
-                    <button
-                      data-record={m.file}
-                      title={
-                        m.file
-                          ? m.file.split(/[\\/]/).pop() +
-                            (m.fileSize ? ' · ' + (m.fileSize / 1048576).toFixed(2) + ' MB' : '') +
-                            ' · 双击回放，右键管理记录'
-                          : undefined
-                      }
-                      class={'match-item ' + m.result + (current === m.id ? ' active' : '')}
-                      onClick={() => {
-                        setSelected(m.id);
-                        setDrawer(false);
-                        // 正在看回放时换局，继续停在回放。
-                        if (!boardOpen) return;
-                        if (boardFile && m.file) void play(m.file);
-                        else onCloseBoard();
-                      }}
-                      onDblClick={() => {
-                        if (m.file && !boardOpen) void play(m.file, 0);
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        if (m.file) void window.api?.recordContextMenu(m.file);
-                      }}
-                    >
-                      <div class="match-card-main">
-                        <Strategy name={m.strategy} size={36} />
-                        <div class="match-card-body">
-                          <div class="match-row-top">
-                            <div class="match-title">{m.strategy}</div>
-                            <div class="match-right-status">
-                              <span class={'match-result ' + m.result}>
-                                {m.interrupted ? '中断保存' : resultText[m.result]}
-                              </span>
-                              <span class="match-round num">R{m.max || '—'}</span>
-                            </div>
-                          </div>
-                          <div class="match-meta">
-                            {[m.mode, m.difficulty, m.date.slice(5)].filter(Boolean).map((n) => (
-                              <span class="match-meta-item">{n}</span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                      <div class="match-row-covs">
-                        <div class="match-cov-icons">
-                          {m.bonds.slice(0, 4).map((b) => (
-                            <BondIcon bond={b} size={22} />
-                          ))}
-                          {m.bonds.length > 4 && <span class="match-cov-more">+{m.bonds.length - 4}</span>}
-                        </div>
-                        <div class="match-card-badges">
-                          {m.missing && (
-                            <span class="tag tag-warn" title={'没有录到 ' + roundSpans(m.missing)}>
-                              记录不全
-                            </span>
-                          )}
-                          {m.file && !examples && !m.unavailable && !m.missing && <span class="tag ok">抓包</span>}
-                          {m.file && m.unavailable && !loading && <span class="tag tag-warn">待检查</span>}
-                          {examples && <span class="match-demo-mini">演示</span>}
-                          {!m.file && !examples && <span class="match-summary-only">仅概要</span>}
-                        </div>
-                      </div>
-                    </button>
-                  </>
-                ))}
-              </div>
+          <section
+            ref={pane}
+            class={
+              'view-pane matches-pane' + (listFloats ? ' is-floating' : '') + (listOpen && !narrow ? ' is-pinned' : '') + (turning ? ' is-turning' : '')
+            }
+            data-list={listShown ? 'open' : 'closed'}
+            hidden={!open}
+          >
+            <ListToggle open={listShown} onClick={toggleList} />
+            <div class="shade" onClick={() => setDrawer(false)} />
+            <aside
+              id="match-list"
+              class="list-view"
+              aria-label="对局记录"
+              inert={!listShown}
+              onPointerOver={intent}
+              onPointerLeave={intent}
+              onFocusIn={intent}
+            >
+              <MatchList
+                matches={shown}
+                current={current}
+                query={query}
+                search={setQuery}
+                pick={pick}
+                replay={(m) => {
+                  if (!boardOpen) void play(m.file!, 0);
+                }}
+                demo={!!examples}
+                loading={loading}
+                input={search}
+              />
             </aside>
             <div class="match-view">
               <div class="match-top">
-                {!listShown && <ListToggle open={false} onClick={toggleList} />}
-                {(boardOpen || record) && (
+                {(boardOpen || barMatch) && (
                   <MatchBar
-                    match={boardOpen ? boardMatch : record}
+                    match={barMatch}
                     review={barReview}
                     board={boardOpen}
                     dev={l.devMode}
-                    synced={!!cloud}
                     onReview={() => boardOpen && backToReview()}
-                    onBoard={() => !boardOpen && file && void play(file)}
-                    guide={() => file && showGuide({ file })}
+                    onBoard={() => !boardOpen && barFile && void play(barFile)}
+                    guide={() => barFile && showGuide({ file: barFile })}
                   />
                 )}
+                {pending && <ReviewPending />}
               </div>
               {playError && <p class="tag tag-warn play-error">{playError}</p>}
-              {board}
-              <main ref={main} class="main-panel" hidden={boardOpen}>
-                {record && (open || visited) ? (
-                  <Detail
-                    key={record.id}
-                    match={record}
-                    review={detail?.meta.file === file ? detail : undefined}
-                    error={error}
-                    replay={(ms) => {
-                      if (file) void play(file, ms);
-                    }}
-                  />
-                ) : (
-                  empty
-                )}
-              </main>
+              <div class="match-stage">
+                {board && <div class="board-host">{board}</div>}
+                <main ref={main} class={'main-panel' + (boardOpen ? ' is-away' : '')} aria-busy={pending}>
+                  {!record ? (
+                    empty
+                  ) : view ? (
+                    <Detail
+                      match={view}
+                      review={loaded.review}
+                      error={loaded.error}
+                      retry={pending ? undefined : retry}
+                      replay={(ms) => {
+                        if (view.file) void play(view.file, ms);
+                      }}
+                    />
+                  ) : (
+                    pending && <p class="rv-loading">正在读取记录…</p>
+                  )}
+                </main>
+              </div>
             </div>
           </section>
           {guide && l.devFeatures && (
