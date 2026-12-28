@@ -261,7 +261,7 @@ function pickSwitchBenchOp(battle, ps, unit, switchBondIds, chessMap, ds) {
  *     凛御银灰（自身及身前一格谢拉格/灵巧 +75%/+150%，含调和）、坚雷【正直教官】（+当前回合数）、
  *     阿米娅（身前一格每次叠层额外 +1/+2 不受上限影响）、变形同构体附加盟约、
  *     授予型特质（华法琳按受授干员实际加成算上限、荒芜拉普兰德★汇总全体叙拉古）、
- *     佩佩身后一格（b-4）与耀骑士临光换人单次上限，以及 999 满层余量截断。
+ *     佩佩身后一格（b-4）与耀骑士临光替补独有的盟约，以及 999 满层余量截断。
  */
 function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
   const out = new Map();
@@ -572,51 +572,21 @@ function computeUnstableOperatorCaps(spec, playerId, ctx, unitMetaByUid) {
     decomp.carrier = inst.unit;
     const { rawBase, effCapPerBond, boosts } = decomp;
 
-    // 特例：耀骑士临光（被击倒换人：整备区有合规干员时退场不返场，至多触发 1 次，同时给自身与召唤干员各加一次）
-    if (isSwitchHand) {
+    // 有候选替补不代表必定换人。临光自身仍按完整回合上限计算（含上限加成），
+    // 共用盟约不再重复加一次；只有替补独有的激活盟约单独计一次换人收益。
+    if (isSwitchHand && step > 0) {
       const switchBondIds = splitIds(inst.bbStr?.switch_bond_id);
       const benchPick = pickSwitchBenchOp(battle, ps, inst.unit, switchBondIds, chessMap, ctx.ds);
-      const ownActive = unitBonds(inst.unit).filter((b) => activeBonds.has(b));
-      if (benchPick) {
-        const benchActive = (Array.isArray(benchPick.bonds) ? benchPick.bonds : []).filter((b) => activeBonds.has(b));
-        if (!ownActive.length && !benchActive.length) continue;
+      const own = new Set(unitBonds(inst.unit));
+      for (const b of benchPick?.bonds ?? []) {
+        if (own.has(b) || !activeBonds.has(b)) continue;
         const rec = getAcc(attrUnit);
         if (!rec.trigger) rec.trigger = triggerLabelOf(inst.key);
-        const once = baseCap != null && step > 0 ? Math.min(step, baseCap) : step;
-        const rawOnce = rawBase != null && step > 0 ? Math.min(step, rawBase) : once;
-        const onceNet = Math.max(0, once - rawOnce);
-        let onceBoosts = [];
-        if (onceNet > 0 && boosts.length) {
-          const shares = allocateIntegers(onceNet, boosts.map((x) => x.delta));
-          onceBoosts = boosts.map((x, i) => ({ meta: x.meta, delta: shares[i] })).filter((x) => x.delta > 0);
-          markBoostersMatched(decomp, true);
-        }
-        if (once > 0) {
-          rec.hasFiniteCap = true;
-          for (const b of ownActive) {
-            rec.targetBondIds.add(b);
-            recordBondContrib(rec, b, once, rawOnce, onceBoosts);
-          }
-          for (const b of benchActive) {
-            rec.targetBondIds.add(b);
-            recordBondContrib(rec, b, once, rawOnce, onceBoosts);
-          }
-        }
-      } else if (ownActive.length) {
-        const rec = getAcc(attrUnit);
-        if (!rec.trigger) rec.trigger = triggerLabelOf(inst.key);
-        markBoostersMatched(decomp, effCapPerBond != null);
-        for (const b of ownActive) {
-          rec.targetBondIds.add(b);
-          if (effCapPerBond != null) {
-            rec.hasFiniteCap = true;
-            recordBondContrib(rec, b, effCapPerBond, rawBase, boosts);
-          } else {
-            rec.hasUncapped = true;
-          }
-        }
+        rec.hasFiniteCap = true;
+        rec.targetBondIds.add(b);
+        const once = Math.min(step, baseCap ?? step);
+        recordBondContrib(rec, b, once, once, []);
       }
-      continue;
     }
 
     if (bondType === 'bond_actived_maxstack') {
