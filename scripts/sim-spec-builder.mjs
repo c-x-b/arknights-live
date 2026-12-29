@@ -311,6 +311,8 @@ export async function loadSimModules(spRoot) {
     estimateTargetDamage: calculationMod.estimateTargetDamage,
     mitigate: calculationMod.mitigate,
     getVersionData: dataMod.getVersionData,
+    resetData: dataMod.resetData,
+    resetVersionData: dataMod.resetVersionData,
     setData: dataMod.setData,
     SimulationPool: poolMod.SimulationPool,
     GameData: gdMod.GameData,
