@@ -595,7 +595,49 @@ export interface SimServiceOptions {
   onChange: (state: SimViewState) => void;
 }
 
-type HostOptions = Pick<SimServiceOptions, 'hostScript' | 'spRoot' | 'nodeExecPath' | 'builtinRoot' | 'onFallback' | 'onLog'>;
+export type SimIdlePolicy = 'match-active' | 'replay-active' | 'between-matches' | 'standby' | 'disabled';
+
+export const SIM_IDLE_TIMEOUTS_MS: Readonly<Record<SimIdlePolicy, number | null>> = {
+  /** 实时对局进行中（BattleLifecycleDetector 20s 断流兜底收尾），绝不中途回收。 */
+  'match-active': null,
+  /** 主窗口可见且正在回放棋盘页（或悬浮预览）：长时间无操作兜底回收。 */
+  'replay-active': 10 * 60_000,
+  /** 刚结束一局但游戏窗口仍在：保留局间宽限，连开下一局零冷启。 */
+  'between-matches': 3 * 60_000,
+  /** 游戏窗口消失 / 停止监听 / 回到生涯页或隐藏至托盘：短宽限后彻底退出释放内存。 */
+  standby: 60_000,
+  /** 用户关闭推演开关：短防抖后释放。 */
+  disabled: 15_000,
+};
+
+export interface SimLifecycleSnapshot {
+  enabled: boolean;
+  liveListening: boolean;
+  livePlaying: boolean;
+  overlayAttached: boolean;
+  overlayPreview: boolean;
+  replayVisible: boolean;
+}
+
+export function resolveSimIdlePolicy(snap: SimLifecycleSnapshot): SimIdlePolicy {
+  if (!snap.enabled) return 'disabled';
+  if (snap.liveListening && snap.livePlaying) return 'match-active';
+  if (snap.replayVisible || snap.overlayPreview) return 'replay-active';
+  if (snap.liveListening && snap.overlayAttached) return 'between-matches';
+  return 'standby';
+}
+
+export interface SimWorkerHostOptions extends Pick<
+  SimServiceOptions,
+  'hostScript' | 'spRoot' | 'nodeExecPath' | 'builtinRoot' | 'onFallback' | 'onLog'
+> {
+  /** 初始空闲超时（毫秒）；未显式传入时默认 10 分钟兜底，传 null 关闭自动回收。 */
+  idleTimeoutMs?: number | null;
+  /** 可选覆盖各业务策略对应的空闲超时（供测试注入短超时）。 */
+  idleTimeouts?: Partial<Record<SimIdlePolicy, number | null>>;
+  /** 可选时钟注入（供单测控制超时计算）。 */
+  now?: () => number;
+}
 interface PendingCalibration {
   round: number;
   seat: number;
@@ -607,7 +649,9 @@ interface PendingCalibration {
   hasLoadouts: boolean;
   frozenAt: string;
 }
-export type SimHost = Pick<SimWorkerHostClient, 'ready' | 'nextId' | 'run' | 'cancel' | 'dispose'>;
+export type SimHost = Pick<SimWorkerHostClient, 'ready' | 'nextId' | 'run' | 'cancel' | 'dispose'> & {
+  setIdlePolicy?: (policy: SimIdlePolicy) => void;
+};
 export interface SimJob {
   resetProgress?: () => void;
   id: number;
@@ -631,17 +675,102 @@ export class SimWorkerHostClient {
   private reqSeq = 0;
   private active: { job: SimJob; wireId: number } | null = null;
   private queue: SimJob[] = [];
+  private idlePolicy: SimIdlePolicy = 'replay-active';
+  private idleTimeoutMs: number | null;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private idleDeadlineAt: number | null = null;
+  private readonly idleTimeouts: Record<SimIdlePolicy, number | null>;
 
   private root: string;
 
-  constructor(private readonly opts: HostOptions) { this.root = opts.spRoot; }
+  constructor(private readonly opts: SimWorkerHostOptions) {
+    this.root = opts.spRoot;
+    this.idleTimeouts = { ...SIM_IDLE_TIMEOUTS_MS, ...(opts.idleTimeouts ?? {}) };
+    this.idleTimeoutMs = opts.idleTimeoutMs !== undefined
+      ? opts.idleTimeoutMs
+      : this.idleTimeouts['replay-active'];
+  }
 
   get ready(): boolean { return this.childReady; }
+  get running(): boolean { return this.child !== null; }
+  get pid(): number | null { return this.child?.pid ?? null; }
+  get currentIdlePolicy(): SimIdlePolicy { return this.idlePolicy; }
 
   nextId(): number { return ++this.reqSeq; }
 
+  private nowMs(): number {
+    return this.opts.now ? this.opts.now() : Date.now();
+  }
+
+  setIdlePolicy(policy: SimIdlePolicy): void {
+    const nextTimeout = this.idleTimeouts[policy] ?? null;
+    const prevTimeout = this.idleTimeoutMs;
+    this.idlePolicy = policy;
+    if (nextTimeout === prevTimeout) return;
+    this.idleTimeoutMs = nextTimeout;
+    this.rescheduleIdleTimer(prevTimeout, nextTimeout);
+  }
+
+  setIdleTimeout(timeoutMs: number | null, policy: SimIdlePolicy = this.idlePolicy): void {
+    const prevTimeout = this.idleTimeoutMs;
+    this.idlePolicy = policy;
+    if (timeoutMs === prevTimeout) return;
+    this.idleTimeoutMs = timeoutMs;
+    this.rescheduleIdleTimer(prevTimeout, timeoutMs);
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    this.idleDeadlineAt = null;
+  }
+
+  private armIdleTimer(delayMs: number, deadlineAt: number): void {
+    this.clearIdleTimer();
+    this.idleDeadlineAt = deadlineAt;
+    const timer = setTimeout(() => {
+      this.idleTimer = null;
+      this.idleDeadlineAt = null;
+      if (this.disposed || !this.child || this.active || this.queue.length > 0 || this.idleTimeoutMs === null) return;
+      this.stopChild('idle', false);
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.idleTimer = timer;
+  }
+
+  private rescheduleIdleTimer(prevTimeout: number | null, nextTimeout: number | null): void {
+    if (this.disposed || !this.child || this.active || this.queue.length > 0) {
+      this.clearIdleTimer();
+      return;
+    }
+    if (nextTimeout === null) {
+      this.clearIdleTimer();
+      return;
+    }
+    const now = this.nowMs();
+    if (this.idleDeadlineAt != null && prevTimeout != null && nextTimeout < prevTimeout) {
+      const targetDeadline = Math.min(this.idleDeadlineAt, now + nextTimeout);
+      this.armIdleTimer(Math.max(0, targetDeadline - now), targetDeadline);
+    } else {
+      const targetDeadline = now + nextTimeout;
+      this.armIdleTimer(Math.max(0, nextTimeout), targetDeadline);
+    }
+  }
+
+  private scheduleIdleIfQuiet(): void {
+    if (this.disposed || !this.child || this.active || this.queue.length > 0 || this.idleTimeoutMs === null) {
+      this.clearIdleTimer();
+      return;
+    }
+    const now = this.nowMs();
+    this.armIdleTimer(Math.max(0, this.idleTimeoutMs), now + this.idleTimeoutMs);
+  }
+
   run(job: SimJob): void {
     if (this.disposed) return job.error('模拟后台已关闭');
+    this.clearIdleTimer();
     if (job.priority === 'high' && this.active?.job.priority === 'low') {
       this.queue.unshift(this.active.job);
       this.cancelActive();
@@ -666,7 +795,12 @@ export class SimWorkerHostClient {
   }
 
   private pump(): void {
-    if (this.disposed || this.active || !this.queue.length) return;
+    if (this.disposed || this.active) return;
+    if (!this.queue.length) {
+      this.scheduleIdleIfQuiet();
+      return;
+    }
+    this.clearIdleTimer();
     const high = this.queue.findIndex(job => job.priority === 'high');
     const [job] = this.queue.splice(Math.max(0, high), 1);
     if (this.childCrashCount >= 3) {
@@ -703,12 +837,13 @@ export class SimWorkerHostClient {
     process.once('exit', killOnExit);
     const startupTimer = setTimeout(() => fail('推演引擎启动超时'), 30000);
     startupTimer.unref();
+
+    const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
     child.once('close', () => {
       clearTimeout(startupTimer);
       process.removeListener('exit', killOnExit);
+      rl.close();
     });
-
-    const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
     rl.on('line', line => {
       if (this.child !== child || this.disposed) return;
       let msg;
@@ -767,6 +902,7 @@ export class SimWorkerHostClient {
     const fail = (reason: string) => {
       if (this.child !== child) return;
       clearTimeout(startupTimer);
+      this.clearIdleTimer();
       const job = this.active?.job;
       this.opts.onLog?.('error', 'worker failed', {
         root, ready: this.childReady, round: job?.snapshot.round, gameVersion: job?.snapshot.gameVersion,
@@ -807,27 +943,44 @@ export class SimWorkerHostClient {
     }
   }
 
+  private stopChild(reason: 'idle' | 'dispose', immediate = false): void {
+    this.clearIdleTimer();
+    const ch = this.child;
+    this.child = null;
+    this.childReady = false;
+    if (!ch || ch.killed) return;
+    if (reason === 'idle') {
+      this.opts.onLog?.('info', 'worker idle shutdown', {
+        root: this.root,
+        pid: ch.pid,
+        policy: this.idlePolicy,
+        idleTimeoutMs: this.idleTimeoutMs,
+      });
+    }
+    if (immediate) {
+      try { ch.kill(); } catch { /* ignore */ }
+      return;
+    }
+    try {
+      if (ch.stdin.writable) ch.stdin.write(JSON.stringify({ cmd: 'shutdown' }) + '\n');
+    } catch {
+      /* ignore broken pipe */
+    }
+    const graceMs = reason === 'idle' ? 1500 : 500;
+    const killer = setTimeout(() => {
+      try { if (!ch.killed) ch.kill(); } catch { /* ignore */ }
+    }, graceMs);
+    killer.unref?.();
+    ch.once('close', () => clearTimeout(killer));
+  }
+
   dispose(immediate = false): void {
     if (this.disposed) return;
     this.disposed = true;
     const jobs = this.queue.splice(0);
     if (this.active) jobs.push(this.active.job);
     this.active = null;
-    const ch = this.child;
-    if (ch && !ch.killed) {
-      if (immediate) {
-        try { ch.kill(); } catch { /* ignore */ }
-      } else {
-        this.sendToChild({ cmd: 'shutdown' });
-        const killer = setTimeout(() => {
-          try { if (!ch.killed) ch.kill(); } catch { /* ignore */ }
-        }, 500);
-        killer.unref();
-        ch.once('close', () => clearTimeout(killer));
-      }
-    }
-    this.child = null;
-    this.childReady = false;
+    this.stopChild('dispose', immediate);
     for (const job of jobs) job.error('模拟后台已关闭');
   }
 }
