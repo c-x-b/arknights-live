@@ -9,6 +9,7 @@ import { loadChessData, ChessData } from '../engine/chess';
 import { detectVersionFromRecord } from '../engine/version';
 import { LiveEngine, Step, Frame } from '../engine/engine';
 import { listRecords, readRecord, MatchRecord } from '../engine/record';
+import { ModuleReminderTracker } from './module-reminder';
 import { LiveSession, LiveStatus } from '../live/session';
 import { listWindows } from '../live/windows';
 import {
@@ -163,6 +164,7 @@ let replaySimService: SimService;
 let chess: ChessData;
 let replay: ReplayController;
 let liveStream: FrameStream;
+let moduleReminders = new ModuleReminderTracker();
 let liveTimer: NodeJS.Timeout | null = null;
 let uiReady = false;
 
@@ -497,7 +499,9 @@ function broadcastLive(force = false, full = false): void {
   liveStream.settle();
   const state = engine.snapshot();
   if (live || studioSource === 'live') {
-    overlayController?.updateFrame({ state, listening: live !== null, live: liveStatus });
+    overlayController?.updateFrame({
+      state, listening: live !== null, live: liveStatus, moduleReminder: moduleReminders.current(),
+    });
   }
   if (live) {
     liveSimService.onEngineUpdate(engine, state, { listening: true, playing: false });
@@ -1749,6 +1753,7 @@ app.whenReady().then(() => {
     const session = new LiveSession(appPaths.liveCaptureScript, appPaths.capturerExe);
     const generation = ++liveGeneration;
     live = session;
+    moduleReminders = new ModuleReminderTracker();
     if (!browsing) {
       studioSource = 'live';
       replay.pause();
@@ -1763,6 +1768,7 @@ app.whenReady().then(() => {
       if (live !== session || !Array.isArray(pmFrames) || !pmFrames.length) return;
       if (liveStream.engine.current.round > 0) return;
       resetLiveEngine();
+      moduleReminders = new ModuleReminderTracker();
       for (const pf of pmFrames) liveStream.pushFrame(pf);
       broadcastLive(true);
     });
@@ -1775,6 +1781,7 @@ app.whenReady().then(() => {
       if (live !== session) return;
       liveStartedAt = Date.now();
       resetLiveEngine();
+      moduleReminders = new ModuleReminderTracker();
       // 中途加入的对局缺少开局配装与前半段漏怪包，不进入校准账本以免伪造 0 漏通关。
       if (info?.midJoin) {
         liveSimService.setCalibrationMatchId(null);
@@ -1791,6 +1798,11 @@ app.whenReady().then(() => {
       }
       broadcastLive(true);
       syncSimHostLifecycle();
+    });
+    session.on('match-settled', () => {
+      if (live !== session) return;
+      moduleReminders.settle(liveStream.engine, chess.charNames);
+      broadcastLive();
     });
     session.on('match-end', () => {
       if (live !== session) return;
@@ -1815,6 +1827,7 @@ app.whenReady().then(() => {
       if (live !== session) return;
       liveStatus = session.current;
       for (const f of batch) liveStream.pushFrame(f);
+      moduleReminders.update(liveStream.engine, chess.charNames);
       broadcastLive();
     });
     session.on('hotkey', (ev: { key: string; fg: string }) => {
