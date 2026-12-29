@@ -652,6 +652,8 @@ interface PendingCalibration {
 export type SimHost = Pick<SimWorkerHostClient, 'ready' | 'nextId' | 'run' | 'cancel' | 'dispose'> & {
   setIdlePolicy?: (policy: SimIdlePolicy) => void;
 };
+export const SIM_WORKER_EXEC_ARGS = ['--max-semi-space-size=4'] as const;
+
 export interface SimJob {
   resetProgress?: () => void;
   id: number;
@@ -659,6 +661,7 @@ export interface SimJob {
   snapshot: SimSnapshot;
   seeds: number;
   seedOffset: number;
+  liveBoss?: boolean;
   progress?: (progress: SimViewState['bossProgress']) => void;
   limits?: (rows: BossLimitRow[]) => void;
   boss?: (prediction: BossPrediction, partial: boolean) => void;
@@ -811,7 +814,12 @@ export class SimWorkerHostClient {
     const wireId = this.nextId();
     this.active = { job, wireId };
     if (!this.child) this.startChild();
-    this.sendToChild({ cmd: 'run', id: wireId, snapshot: job.snapshot, seeds: job.seeds, seedOffset: job.seedOffset });
+    // 被实时任务抢占的常规回放稍后就要补跑，保留它的热池。
+    const releasePool = job.liveBoss && !this.queue.some(pending => !pending.snapshot.boss);
+    this.sendToChild({
+      cmd: 'run', id: wireId, snapshot: job.snapshot, seeds: job.seeds, seedOffset: job.seedOffset,
+      ...(releasePool ? { releasePool: true } : {}),
+    });
   }
 
   private startChild(): void {
@@ -823,7 +831,7 @@ export class SimWorkerHostClient {
     const builtin = this.opts.builtinRoot;
     const canFallback = builtin && path.relative(root, builtin) !== '' &&
       fs.existsSync(path.join(builtin, 'server', 'data.js'));
-    const child = spawn(execPath, [this.opts.hostScript, '--sp-root', root], {
+    const child = spawn(execPath, [...SIM_WORKER_EXEC_ARGS, this.opts.hostScript, '--sp-root', root], {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -852,6 +860,12 @@ export class SimWorkerHostClient {
         clearTimeout(startupTimer);
         this.childReady = true;
         this.opts.onLog?.('info', 'worker ready', { root, poolSize: msg.poolSize });
+        return;
+      }
+      if (msg?.type === 'pool') {
+        this.opts.onLog?.('info', 'regular simulation pool', {
+          action: msg.action, version: msg.version, size: msg.size,
+        });
         return;
       }
       if (msg?.type === 'error' && msg.id == null) return fail(String(msg.error || '推演引擎加载失败'));
@@ -1184,6 +1198,7 @@ export class SimService {
       this.viewFutureRound = null;
     }
     this.lastEngine = null;
+    this.lastListening = false;
     if (!this.available) {
       this.emitState(this.makeBaseState('unavailable', '未找到 Stronghold-Protocol 目录'));
     } else if (!this.prefs.enabled) {
@@ -1699,6 +1714,7 @@ export class SimService {
     if (this.inflightId !== id) return;
     this.host.run({
       id, priority: this.opts.priority ?? 'high', snapshot: snap, seeds, seedOffset: this.inflightSeedOffset,
+      liveBoss: this.lastListening && !!snap.boss,
       resetProgress: () => {
         if (id === this.inflightId) this.emitState({ ...this.state, boss: undefined, limits: undefined, bossProgress: undefined, seeds });
       },
