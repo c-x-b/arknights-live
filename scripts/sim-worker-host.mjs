@@ -5,11 +5,13 @@
  *   输入：
  *     { cmd: 'run', id: number, snapshot: SimSnapshot, seeds?: number }
  *     { cmd: 'cancel', id: number }
+ *     { cmd: 'stats', id: number }
  *     { cmd: 'shutdown' }
  *   输出：
- *     { type: 'ready', spRoot: string }
+ *     { type: 'ready', spRoot: string, poolSize: number }
  *     { type: 'result', id: number, result: SimResult }
  *     { type: 'boss', id: number, boss: BossPrediction, partial: boolean }
+ *     { type: 'stats', id: number, activeVersion: string | null, retiringPools: number, pool: object | null }
  *     { type: 'error', id?: number, error: string }
  */
 
@@ -55,6 +57,8 @@ if (!fs.existsSync(path.join(spRoot, 'server', 'data.js'))) {
 const mods = await loadSimModules(spRoot);
 const {
   getVersionData,
+  resetData,
+  resetVersionData,
   SimulationPool,
   DataSource,
   createBattleFromSpec,
@@ -75,19 +79,45 @@ const poolSize = reqWorkers > 0
   ? Math.max(1, Math.min(12, reqWorkers))
   : Math.min(6, Math.max(2, (os.availableParallelism?.() || 4) - 2));
 
-/** 按赛季版本懒加载缓存：{ raw, ds, pool, gds: Map<modeId, GameData> } */
-const versionCtx = new Map();
+/** 单活跃赛季版本上下文：切换版本时关闭旧线程池，避免多套工作线程池叠加驻留。 */
+let activeVersionCtx = null;
+/** 仍有在途请求引用、待请求结束后关闭的旧版本上下文。 */
+const retiringCtxs = new Set();
 /** 运行中的请求：{ handles: Array<{ cancel }>, cancelled: boolean } */
 const activeJobs = new Map();
 
-function getVersionContext(spVersion) {
-  let ctx = versionCtx.get(spVersion);
-  if (ctx) return ctx;
+function releaseVersionContext(ctx) {
+  ctx.activeCount = Math.max(0, ctx.activeCount - 1);
+  if (ctx.retired && ctx.activeCount === 0) {
+    retiringCtxs.delete(ctx);
+    void ctx.pool.close().catch(() => {});
+  }
+}
+
+function acquireVersionContext(spVersion) {
+  if (activeVersionCtx && activeVersionCtx.spVersion === spVersion) {
+    activeVersionCtx.activeCount++;
+    return activeVersionCtx;
+  }
+  if (activeVersionCtx) {
+    const prev = activeVersionCtx;
+    activeVersionCtx = null;
+    prev.retired = true;
+    if (prev.activeCount === 0) {
+      void prev.pool.close().catch(() => {});
+    } else {
+      retiringCtxs.add(prev);
+    }
+  }
+  // 先清空默认版本单例与非默认版本缓存：activateVersion() 切到非默认版本时会通过 setData() 覆写默认单例，
+  // 若不先重置，后续切回默认版本时 getVersionData() 会误读旧版本对象，同时也能释放不再使用的版本数据引用。
+  resetData?.();
+  resetVersionData?.();
   const raw = getVersionData(spVersion);
   const ds = new DataSource(raw, null);
   const pool = new SimulationPool({ data: raw, size: poolSize, maxQueue: 256, timeoutMs: 45000 });
-  ctx = { spVersion, raw, ds, pool, gds: new Map() };
-  versionCtx.set(spVersion, ctx);
+  const ctx = { spVersion, raw, ds, pool, gds: new Map(), activeCount: 1, retired: false };
+  activeVersionCtx = ctx;
   return ctx;
 }
 
@@ -1464,7 +1494,7 @@ async function handleRun(msg) {
   const t0 = performance.now();
 
   const spVersion = versionToSpId(snapshot.gameVersion);
-  const ctx = getVersionContext(spVersion);
+  const ctx = acquireVersionContext(spVersion);
 
   const job = { handles: [], cancelled: false };
   activeJobs.set(id, job);
@@ -1496,6 +1526,7 @@ async function handleRun(msg) {
     }
     const runs = await Promise.all(job.handles.map((h) => h.promise));
     if (job.cancelled) return;
+    activateVersion(ctx, mods);
 
     const leaksList = [];
     const lprList = [];
@@ -1760,11 +1791,15 @@ async function handleRun(msg) {
       },
     });
   } catch (err) {
+    for (const h of job.handles) {
+      try { h.cancel(); } catch { /* ignore */ }
+    }
     if (!job.cancelled) {
       send({ type: 'error', id, error: err?.message || String(err) });
     }
   } finally {
     activeJobs.delete(id);
+    releaseVersionContext(ctx);
   }
 }
 
@@ -1783,7 +1818,16 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   for (const id of [...activeJobs.keys()]) handleCancel(id);
-  await Promise.all([...versionCtx.values()].map((ctx) => ctx.pool.close().catch(() => {})));
+  const pools = [];
+  if (activeVersionCtx) {
+    pools.push(activeVersionCtx.pool.close().catch(() => {}));
+    activeVersionCtx = null;
+  }
+  for (const ctx of retiringCtxs) {
+    pools.push(ctx.pool.close().catch(() => {}));
+  }
+  retiringCtxs.clear();
+  await Promise.all(pools);
   process.exit(0);
 }
 
@@ -1803,6 +1847,14 @@ if (isMain) {
       handleRun(msg).catch((err) => send({ type: 'error', id: msg.id, error: err?.message || String(err) }));
     } else if (msg.cmd === 'cancel') {
       handleCancel(msg.id);
+    } else if (msg.cmd === 'stats') {
+      send({
+        type: 'stats',
+        id: msg.id,
+        activeVersion: activeVersionCtx?.spVersion ?? null,
+        retiringPools: retiringCtxs.size,
+        pool: activeVersionCtx ? activeVersionCtx.pool.stats() : null,
+      });
     } else if (msg.cmd === 'shutdown') {
       shutdown();
     }
